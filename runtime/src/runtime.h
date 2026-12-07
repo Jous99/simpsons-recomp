@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "ppu/context.h"
 
@@ -20,6 +21,10 @@ void log(const char* fmt, ...);
 void print_backtrace(const void* context = nullptr, void* thread = nullptr);
 // Prints the host call stack of every running guest thread (the recompiled functions show as sub_XXXXXXXX).
 void dump_threads();
+// Memory printed by every thread dump (--peek "[*]address[+offset][:length]").
+extern std::vector<std::string> g_peeks;
+// Guest address whose 4 bytes get a hardware write breakpoint in every PPU thread (--watch-write).
+extern uint32_t g_watch_write;
 // How many times each system call and system library function has been called.
 void count_syscall(uint64_t n);
 void print_call_stats();

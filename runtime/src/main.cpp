@@ -41,6 +41,8 @@ int main(int argc, char** argv) {
         else if (opt == "--dump-after") dump_after = std::atoi(argv[i]);
         else if (opt == "--dump-every") dump_every = std::atoi(argv[i]);
         else if (opt == "--autopress") rt::g_autopress_seconds = std::atoi(argv[i]);
+        else if (opt == "--peek") rt::g_peeks.push_back(argv[i]);
+        else if (opt == "--watch-write") rt::g_watch_write = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 0));
         else if (opt == "--screenshots") screenshots = argv[i];
         else if (opt == "--screenshot-every") window.screenshot_every = std::atoi(argv[i]);
     }

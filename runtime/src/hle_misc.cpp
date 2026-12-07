@@ -118,14 +118,17 @@ void cellSyncMutexLock(ppu::Context& ctx) {
     ctx.r[3] = CELL_OK;
 }
 
+// CELL_SYNC_ERROR_BUSY: libsync's own code. The game unlocks after anything else, as if it held the mutex.
+constexpr uint32_t kSyncBusy = 0x8041010A;
+
 void cellSyncMutexTryLock(ppu::Context& ctx) {
     uint32_t addr = arg32(ctx, 0);
     auto* word = reinterpret_cast<uint32_t*>(ppu::host(addr));
     uint32_t old = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     uint32_t v = __builtin_bswap32(old);
-    if ((v >> 16) != (v & 0xFFFF)) { ctx.r[3] = CELL_EBUSY; return; }
+    if ((v >> 16) != (v & 0xFFFF)) { ctx.r[3] = kSyncBusy; return; }
     uint32_t updated = __builtin_bswap32((v & 0xFFFF0000u) | ((v + 1) & 0xFFFFu));
-    ctx.r[3] = __atomic_compare_exchange_n(word, &old, updated, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? CELL_OK : CELL_EBUSY;
+    ctx.r[3] = __atomic_compare_exchange_n(word, &old, updated, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? CELL_OK : kSyncBusy;
 }
 
 void cellSyncMutexUnlock(ppu::Context& ctx) {

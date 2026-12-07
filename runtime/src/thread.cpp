@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,8 @@
 #include "runtime.h"
 
 namespace rt {
+
+uint32_t g_watch_write = 0;
 
 struct Thread {
     uint64_t id = 0;
@@ -49,9 +52,20 @@ bool g_symbols = false;
 // Host stacks are large: guest calls nest on the host stack, one host frame per guest frame.
 constexpr SIZE_T kHostStack = 256u << 20;
 
+// --watch-write: a hardware write breakpoint (debug register 0) on 4 bytes of guest memory, in this thread.
+void arm_watch() {
+    if (!g_watch_write) return;
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    c.Dr0 = reinterpret_cast<DWORD64>(ppu::host(g_watch_write & ~3u));
+    c.Dr7 = 1 | (1 << 16) | (3 << 18);  // local enable, break on write, 4 bytes
+    if (!SetThreadContext(GetCurrentThread(), &c)) log("--watch-write: cannot set the debug registers (%lu)", GetLastError());
+}
+
 DWORD WINAPI thread_main(void* param) {
     auto* th = static_cast<Thread*>(param);
     t_current = th;
+    arm_watch();
     ppu::Context& ctx = *th->ctx;
     try {
         ppu::call_indirect(ctx, th->entry);
@@ -71,6 +85,18 @@ DWORD WINAPI thread_main(void* param) {
 LONG CALLBACK fault_handler(EXCEPTION_POINTERS* info) {
     const EXCEPTION_RECORD* rec = info->ExceptionRecord;
     switch (rec->ExceptionCode) {
+    case EXCEPTION_SINGLE_STEP:
+        if (info->ContextRecord->Dr6 & 1) {
+            static std::atomic<int> hits{0};
+            if (hits++ < 400) {
+                uint32_t a = g_watch_write & ~3u;
+                log("watched write: 0x%08x now holds %08x", a, ppu::read32(a));
+                print_backtrace(info->ContextRecord);
+            }
+            info->ContextRecord->Dr6 = 0;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
     case EXCEPTION_ACCESS_VIOLATION: {
         auto addr = static_cast<uint8_t*>(reinterpret_cast<void*>(rec->ExceptionInformation[1]));
         const char* kind = rec->ExceptionInformation[0] == 1 ? "write" : rec->ExceptionInformation[0] == 8 ? "execute" : "read";
@@ -309,7 +335,28 @@ void run_main_thread() {
     exit_process(static_cast<int>(value));
 }
 
+std::vector<std::string> g_peeks;
+
+// One --peek: "[*]address[+offset][:length]"; "*" reads the address as a pointer first (numbers in C syntax).
+static void print_peek(const std::string& spec) {
+    const char* p = spec.c_str();
+    bool deref = *p == '*';
+    if (deref) p++;
+    char* end = nullptr;
+    uint32_t addr = static_cast<uint32_t>(std::strtoul(p, &end, 0));
+    if (deref) addr = ppu::read32(addr);
+    if (*end == '+') addr += static_cast<uint32_t>(std::strtoul(end + 1, &end, 0));
+    uint32_t length = *end == ':' ? static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 0)) : 64;
+    std::fprintf(stderr, "peek %s = 0x%08x:\n", spec.c_str(), addr);
+    for (uint32_t i = 0; i < length; i += 16) {
+        std::fprintf(stderr, "  %08x:", addr + i);
+        for (uint32_t j = i; j < i + 16 && j < length; j += 4) std::fprintf(stderr, " %08x", ppu::read32(addr + j));
+        std::fprintf(stderr, "\n");
+    }
+}
+
 void dump_threads() {
+    for (const auto& spec : g_peeks) print_peek(spec);
     std::vector<std::shared_ptr<Thread>> threads;
     {
         std::lock_guard lock(g_threads_lock);
