@@ -254,6 +254,10 @@ code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
 - `--headless` runs without a window; `--screenshots <folder>` writes a PNG of every 60th flip
   (`--screenshot-every <n>` to change it).
 - `--autopress <seconds>` presses START and cross in turns, for runs without anyone at the controls.
+- `--peek "[*]address[+offset][:length]"` prints guest memory in every thread dump (`*` reads the address as a
+  pointer first); give it several times for several areas.
+- `--watch-write <address>` puts a hardware write breakpoint (debug register 0) on 4 bytes of guest memory in
+  every PPU thread and prints the host call stack, with guest functions, of each write (the first 400).
 
 ### Where it stands on BLES00142
 
@@ -273,9 +277,17 @@ at `0xb59d80`) and `SPU_KERNEL_THREADS` (3 threads, then a fourth group of 1, pr
 kernel is EA's own job system: the threads poll a job line with `getllar` or wait on signal notification 2,
 which the PPU writes with `sys_spu_thread_write_snr`. The video decoder hands VP6 frames to the fourth thread:
 `ealogo.vp6` (137 frames at 1280x720) takes about 3 billion SPU instructions, after which `VideoDecodeThread`
-ends normally. The interpreter runs about 150 million SPU instructions per second per thread. The front end
-then runs at 30 flips per second without opening other files; what it shows, and so what it waits for, needs
-the RSX output.
+ends normally. The interpreter runs about 150 million SPU instructions per second per thread.
+
+After the first movie the game stayed in the movie player (section 7 shows how that was seen). The audio thread
+`RWAC Dac` mixes on the SPU kernel: each audio block it queues a job (descriptor at `0x103b4800`, job manager
+at `0x32983a00`) and before the next one spins until the job's state byte (`+0x4E`, bits 4–6) says done. The
+job never finished because the kernel's own lock, a `cellSyncMutex` at `manager + 1484` taken by the PPU with
+`cellSyncMutexTryLock`/`Unlock` and by the SPUs with `getllar`/`putllc`, lost a ticket: our TryLock returned
+`CELL_EBUSY` when the mutex was taken, the game only recognises `CELL_SYNC_ERROR_BUSY` (`0x8041010A`), took
+anything else for success and unlocked a mutex an SPU held. "Now serving" then passed the next SPU's ticket and
+that SPU waited for good. With the right code the game plays `ealogo.vp6`, `foxlogo.vp6` and `gracielogo.vp6`,
+starts the menu music and draws its front end menu (about 250 draws per frame) at 30 flips per second.
 
 Writing an actual save has not been exercised yet; it needs the game to reach gameplay.
 
@@ -311,9 +323,8 @@ With the window in place, 40 seconds of the front end (about 1000 flips at 29 fl
   vertex program loaded through the transform program registers and a fragment program in local memory.
 - Three textures: a 1280x720 8-bit one and two 640x360 8-bit ones — the Y, U and V planes of a video frame,
   converted to RGB by the fragment program. The Y plane holds black: the movie player keeps showing the last
-  frame of `ealogo.vp6`, which fades to black. So the front end is still in the movie player; why it does not
-  leave it (the end of the audio stream, an event from the decoder) is the next thing to find, now that the
-  RSX side is not in the way.
+  frame of `ealogo.vp6`, which fades to black: the game was stuck in the movie player, waiting for its audio
+  (section 6). It now goes on to the other two logo movies and the menu, which draws about 250 times a frame.
 - No semaphore acquire times out.
 
 ### The draw path (next)

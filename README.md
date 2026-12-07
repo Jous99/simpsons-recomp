@@ -69,7 +69,9 @@ The log goes to the console. `--dump-after 30` prints where every thread (PPU an
 presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
 X = circle, A = square, S = triangle). A window shows the display buffer; nothing is drawn into it yet besides
 clears, and there is no sound. `--headless` runs without the window and `--screenshots <folder>` saves a PNG of
-every 60th flip. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
+every 60th flip; `--peek` and `--watch-write` help find what the game waits for (see
+[docs/design.md](docs/design.md)). The game plays its three logo movies and reaches the front end menu, still
+unseen. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even
