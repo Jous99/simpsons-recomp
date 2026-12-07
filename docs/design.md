@@ -366,5 +366,10 @@ blending and depth tests. The logo movies, the title screen and the "press START
 (screenshots checked at several points). Not done yet: colour targets B to D (the game sets target `0x19` once
 at start-up), depth textures, cube/3D textures, inline vertex arrays, instancing.
 
-The game asks "Player 1, please reconnect your controller and press START to continue" with `--autopress`: the
-pad side (`cellPad`) is next to look at.
+The controller: right after `cellPadInit` the game reads `cellPadGetInfo` and records the ports already connected
+without raising its connect event; its player manager, created later, only learns of a pad from that event. On
+the hardware (and in RPCS3) the pad is noticed asynchronously after `cellPadInit`, so that first query sees no
+pad. `hle_cell_pad.cpp` does the same (the first `cellPadGetInfo` after `cellPadInit` reports nothing, the next
+one reports the pad with `ASSIGN_CHANGES`); reporting it at once left player 1 without a controller ("please
+reconnect your controller"). With `--autopress 4` the game now goes through the menus into story mode and plays
+the first cinematic (`loc_igc01.vp6`, "Land of Chocolate").

@@ -103,19 +103,38 @@ State read_pad() {
     return s;
 }
 
-void cellPadInit(ppu::Context& ctx) { ctx.r[3] = CELL_OK; }
+// Connection reporting follows the hardware (and RPCS3): cellPadInit starts with every port disconnected, and the
+// pad is noticed a moment later, so the first cellPadGetInfo after cellPadInit sees nothing. The game relies on
+// this: right after cellPadInit it records which ports are already connected *without* raising its connect
+// event, and its player manager, created later, only learns about a pad from that event. Reporting the pad at
+// once leaves player 1 without a controller ("please reconnect your controller").
+constexpr uint8_t CELL_PAD_STATUS_CONNECTED = 0x1, CELL_PAD_STATUS_ASSIGN_CHANGES = 0x2;
+uint32_t g_info_calls = 0;     // cellPadGetInfo calls since cellPadInit
+uint8_t g_port0_status = 0;    // as last reported
+
+void cellPadInit(ppu::Context& ctx) {
+    g_info_calls = 0;
+    g_port0_status = 0;
+    ctx.r[3] = CELL_OK;
+}
+
 void cellPadEnd(ppu::Context& ctx) { ctx.r[3] = CELL_OK; }
 
 // CellPadInfo: u32 max_connect, u32 now_connect, u32 system_info, u16 vendor_id[127], u16 product_id[127],
 // u8 status[127].
 void cellPadGetInfo(ppu::Context& ctx) {
     uint32_t info = arg32(ctx, 0);
+    if (!info) { ctx.r[3] = CELL_PAD_ERROR_INVALID_PARAMETER; return; }
     std::memset(ppu::host(info), 0, 12 + 2 * kMaxPads * 2 + kMaxPads);
     ppu::write32(info, 7);
+    if (g_info_calls++ == 0) { ctx.r[3] = CELL_OK; return; }  // not noticed yet
+    // ASSIGN_CHANGES accompanies the first report after the connection changes.
+    uint8_t status = CELL_PAD_STATUS_CONNECTED | (g_port0_status ? 0 : CELL_PAD_STATUS_ASSIGN_CHANGES);
+    g_port0_status = CELL_PAD_STATUS_CONNECTED;
     ppu::write32(info + 4, 1);
-    ppu::write16(info + 12, 0x054C);                     // Sony
-    ppu::write16(info + 12 + 2 * kMaxPads, 0x0268);      // DUALSHOCK 3
-    ppu::write8(info + 12 + 4 * kMaxPads, 1);            // CELL_PAD_STATUS_CONNECTED
+    ppu::write16(info + 12, 0x054C);                 // Sony
+    ppu::write16(info + 12 + 2 * kMaxPads, 0x0268);  // DUALSHOCK 3
+    ppu::write8(info + 12 + 4 * kMaxPads, status);
     ctx.r[3] = CELL_OK;
 }
 
