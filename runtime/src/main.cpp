@@ -4,6 +4,8 @@
 //                [--autopress <seconds>] [--headless] [--screenshots <folder>] [--screenshot-every <flips>]
 //
 // --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
+// --no-vulkan leaves the GPU out (the RSX then only clears, copies and shows the display buffer).
+// --rsx-survey <folder> logs each new kind of draw and saves its programs there (see tools/rsx).
 //
 // <game folder> contains PS3_GAME. By default the executable is <game folder>\PS3_GAME\USRDIR\EBOOT.elf and the
 // writable data (saves, caches) goes to .\data.
@@ -30,10 +32,12 @@ int main(int argc, char** argv) {
     fs::path data = fs::current_path() / "data";
     int dump_after = 0, dump_every = 0;
     rsx::WindowOptions window;
+    bool no_vulkan = false;
     std::string screenshots;
     for (int i = 2; i < argc; i++) {
         std::string opt = argv[i];
         if (opt == "--headless") { window.headless = true; continue; }
+        if (opt == "--no-vulkan") { no_vulkan = true; continue; }
         if (i + 1 >= argc) break;
         i++;
         if (opt == "--elf") elf = argv[i];
@@ -44,6 +48,7 @@ int main(int argc, char** argv) {
         else if (opt == "--peek") rt::g_peeks.push_back(argv[i]);
         else if (opt == "--watch-write") rt::g_watch_write = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 0));
         else if (opt == "--screenshots") screenshots = argv[i];
+        else if (opt == "--rsx-survey") rsx::set_survey_dir(argv[i]);
         else if (opt == "--screenshot-every") window.screenshot_every = std::atoi(argv[i]);
     }
     if (!fs::exists(game / "PS3_GAME")) {
@@ -60,6 +65,7 @@ int main(int argc, char** argv) {
         if (window.screenshot_every <= 0) window.screenshot_every = 60;
     }
     rsx::window_init(window);
+    if (!no_vulkan && !rsx::renderer_init(window)) rt::log("no Vulkan: the display buffer is shown without the GPU");
 
     timeBeginPeriod(1);  // 1 ms sleeps: the game times frames and audio with short waits
     rt::memory_init();

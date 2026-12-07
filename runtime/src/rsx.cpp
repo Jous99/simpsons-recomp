@@ -9,8 +9,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
+
+#include <windows.h>
 
 #include "rsx.h"
 #include "runtime.h"
@@ -50,9 +53,28 @@ enum : uint32_t {
     NV4097_SET_SURFACE_COLOR_DOFFSET = 0x028C,
     NV4097_SET_SCISSOR_HORIZONTAL = 0x08C0,
     NV4097_SET_SCISSOR_VERTICAL = 0x08C4,
+    NV4097_SET_SHADER_PROGRAM = 0x08E4,
+    NV4097_SET_TRANSFORM_PROGRAM = 0x0B80,  // 32 words
+    NV4097_SET_VERTEX_DATA_ARRAY_OFFSET = 0x1680,  // 16 of each
+    NV4097_SET_VERTEX_DATA_ARRAY_FORMAT = 0x1740,
     NV4097_SET_BEGIN_END = 0x1808,
     NV4097_DRAW_ARRAYS = 0x1814,
+    NV4097_INLINE_ARRAY = 0x1818,
+    NV4097_SET_INDEX_ARRAY_ADDRESS = 0x181C,
+    NV4097_SET_INDEX_ARRAY_DMA = 0x1820,
     NV4097_DRAW_INDEX_ARRAY = 0x1824,
+    NV4097_SET_TEXTURE_OFFSET = 0x1A00,  // 16 textures, 0x20 apart
+    NV4097_SET_TEXTURE_FORMAT = 0x1A04,
+    NV4097_SET_TEXTURE_CONTROL0 = 0x1A0C,
+    NV4097_SET_TEXTURE_IMAGE_RECT = 0x1A18,
+    NV4097_SET_SHADER_CONTROL = 0x1D60,
+    NV4097_SET_TRANSFORM_PROGRAM_LOAD = 0x1E9C,
+    NV4097_SET_TRANSFORM_PROGRAM_START = 0x1EA0,
+    NV4097_SET_TRANSFORM_CONSTANT_LOAD = 0x1EFC,
+    NV4097_SET_TRANSFORM_CONSTANT = 0x1F00,  // 32 words
+    NV4097_SET_VERTEX_ATTRIB_INPUT_MASK = 0x1FF0,
+    NV4097_SET_BLEND_ENABLE = 0x0310,
+    NV4097_SET_DEPTH_TEST_ENABLE = 0x0A74,
     NV4097_SET_SEMAPHORE_OFFSET = 0x1D6C,
     NV4097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70,
     NV4097_TEXTURE_READ_SEMAPHORE_RELEASE = 0x1D74,
@@ -84,6 +106,18 @@ struct State {
     std::atomic<uint64_t> flips{0};
     std::atomic<uint64_t> draws{0}, clears{0}, copies{0};
     std::chrono::steady_clock::time_point next_vblank{};
+
+    // Transform (vertex) program memory: 512 instructions of 4 words, and 468 constants of 4 floats. The
+    // methods write them one word at a time from the load positions.
+    uint32_t vp[512 * 4] = {};
+    uint32_t vp_word = 0;
+    uint32_t constants[468 * 4] = {};
+    uint32_t constant_word = 0;
+    // The draw being built between SET_BEGIN_END(primitive) and SET_BEGIN_END(0).
+    uint32_t primitive = 0;
+    uint32_t array_ranges = 0, index_ranges = 0, inline_words = 0;
+    std::vector<DrawRange> ranges;
+    uint64_t constants_version = 0;
 };
 
 State g;
@@ -213,7 +247,8 @@ void flip(uint32_t id) {
 
     uint64_t n = ++g.flips;
     const DisplayBuffer& d = g.display[id & 7];
-    if (d.width && d.pitch) present(ppu::host(g.setup.local + d.offset), d.width, d.height, d.pitch, n);
+    if (renderer_active()) renderer_flip(g.setup.local + d.offset, d.width, d.height, d.pitch, n);
+    else if (d.width && d.pitch) present(ppu::host(g.setup.local + d.offset), d.width, d.height, d.pitch, n);
     if (n <= 3 || n % 600 == 0) {
         static clock::time_point last_report = now;
         static uint64_t last_flips = 0;
@@ -230,7 +265,98 @@ void flip(uint32_t id) {
     g.flip_status = 0;
 }
 
+GpuState gpu_state() { return {g.regs, g.vp, g.constants, g.constants_version}; }
+
+// --- Draw survey: logs each new combination of programs and formats, and can save the programs to files ---
+
+std::string g_shader_dir;
+std::vector<std::string> g_seen_draws;
+
+uint64_t fnv1a(const void* data, size_t n, uint64_t h = 0xcbf29ce484222325ull) {
+    auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+// Words of the vertex program that starts at `start`, up to the instruction with the end bit (d3 bit 0).
+std::vector<uint32_t> vertex_program(uint32_t start) {
+    std::vector<uint32_t> words;
+    for (uint32_t i = start; i < 512; i++) {
+        words.insert(words.end(), &g.vp[i * 4], &g.vp[i * 4 + 4]);
+        if (g.vp[i * 4 + 3] & 1) break;
+    }
+    return words;
+}
+
+// Bytes of the fragment program at `addr` as stored (big-endian words with swapped halves), up to the
+// instruction with the end bit, inline constants included.
+std::vector<uint8_t> fragment_program(uint32_t addr) {
+    std::vector<uint8_t> bytes;
+    auto word = [&](uint32_t a) { uint32_t v = ppu::read32(a); return (v << 16) | (v >> 16); };
+    for (uint32_t at = addr; at < addr + 0x10000;) {
+        uint32_t dst = word(at);
+        bool constant = false;
+        for (int i = 1; i < 4; i++) constant |= (word(at + 4 * i) & 3) == 2;
+        uint32_t size = constant ? 32 : 16;
+        const uint8_t* p = ppu::host(at);
+        bytes.insert(bytes.end(), p, p + size);
+        at += size;
+        if (dst & 1) break;
+    }
+    return bytes;
+}
+
+void save_file(const char* name, const void* data, size_t n) {
+    std::string path = g_shader_dir + "/" + name;
+    if (FILE* f = std::fopen(path.c_str(), "wb")) {
+        std::fwrite(data, 1, n, f);
+        std::fclose(f);
+    }
+}
+
+void survey_draw() {
+    char key[1024];
+    int n = 0;
+    uint32_t fp = reg(NV4097_SET_SHADER_PROGRAM);
+    uint32_t fp_addr = (fp & 3) == 2 ? io_address(fp & ~3u) : g.setup.local + (fp & ~3u);
+    uint32_t vp_start = reg(NV4097_SET_TRANSFORM_PROGRAM_START);
+    std::vector<uint32_t> vpw = vertex_program(vp_start);
+    std::vector<uint8_t> fpb = fragment_program(fp_addr);
+    uint64_t vh = fnv1a(vpw.data(), vpw.size() * 4), fh = fnv1a(fpb.data(), fpb.size());
+    n += std::snprintf(key + n, sizeof(key) - n, "prim %u %s vp %016llx (%zu) fp %016llx (%zu, ctl 0x%x) in 0x%x",
+                       g.primitive, g.index_ranges ? "indexed" : g.inline_words ? "inline" : "arrays",
+                       static_cast<unsigned long long>(vh), vpw.size() / 4, static_cast<unsigned long long>(fh),
+                       fpb.size() / 16, reg(NV4097_SET_SHADER_CONTROL), reg(NV4097_SET_VERTEX_ATTRIB_INPUT_MASK));
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t f = reg(NV4097_SET_VERTEX_DATA_ARRAY_FORMAT + 4 * i);
+        if ((f >> 4) & 0xF) n += std::snprintf(key + n, sizeof(key) - n, " a%u:%x", i, f & 0xFFFF);
+    }
+    if (g.index_ranges) n += std::snprintf(key + n, sizeof(key) - n, " idx:%x", reg(NV4097_SET_INDEX_ARRAY_DMA));
+    for (uint32_t i = 0; i < 16; i++) {
+        if (!(reg(NV4097_SET_TEXTURE_CONTROL0 + 0x20 * i) >> 31)) continue;
+        uint32_t f = reg(NV4097_SET_TEXTURE_FORMAT + 0x20 * i), rect = reg(NV4097_SET_TEXTURE_IMAGE_RECT + 0x20 * i);
+        n += std::snprintf(key + n, sizeof(key) - n, " t%u:%02x/%ux%u", i, (f >> 8) & 0xFF, rect >> 16, rect & 0xFFFF);
+    }
+    n += std::snprintf(key + n, sizeof(key) - n, " blend %u depth %u", reg(NV4097_SET_BLEND_ENABLE),
+                       reg(NV4097_SET_DEPTH_TEST_ENABLE));
+    std::string k = key;
+    if (std::find(g_seen_draws.begin(), g_seen_draws.end(), k) != g_seen_draws.end()) return;
+    g_seen_draws.push_back(k);
+    if (g_seen_draws.size() <= 400) log("RSX draw: %s", key);
+    char name[64];
+    std::snprintf(name, sizeof(name), "vp_%016llx.bin", static_cast<unsigned long long>(vh));
+    save_file(name, vpw.data(), vpw.size() * 4);
+    std::snprintf(name, sizeof(name), "fp_%016llx.bin", static_cast<unsigned long long>(fh));
+    save_file(name, fpb.data(), fpb.size());
+}
+
 void execute(uint32_t method, uint32_t arg) {
+    if (method >= NV4097_SET_TRANSFORM_PROGRAM && method < NV4097_SET_TRANSFORM_PROGRAM + 0x80) {
+        if (g.vp_word < 512 * 4) g.vp[g.vp_word++] = arg;
+    } else if (method >= NV4097_SET_TRANSFORM_CONSTANT && method < NV4097_SET_TRANSFORM_CONSTANT + 0x80) {
+        if (g.constant_word < 468 * 4) g.constants[g.constant_word++] = arg;
+        g.constants_version++;
+    }
     g.regs[method >> 2] = arg;
     g.counts[method >> 2].fetch_add(1, std::memory_order_relaxed);
     switch (method) {
@@ -255,9 +381,44 @@ void execute(uint32_t method, uint32_t arg) {
                      (arg & 0xFF00FF00) | ((arg & 0xFF) << 16) | ((arg >> 16) & 0xFF));
         break;
     case NV4097_TEXTURE_READ_SEMAPHORE_RELEASE: ppu::write32(g.setup.labels + reg(NV4097_SET_SEMAPHORE_OFFSET), arg); break;
-    case NV4097_CLEAR_SURFACE: clear_surface(arg); break;
+    case NV4097_CLEAR_SURFACE:
+        if (renderer_active()) {
+            g.clears++;
+            renderer_clear(gpu_state(), arg);
+        } else {
+            clear_surface(arg);
+        }
+        break;
+    case NV4097_SET_TRANSFORM_PROGRAM_LOAD: g.vp_word = (arg & 511) * 4; break;
+    case NV4097_SET_TRANSFORM_CONSTANT_LOAD: g.constant_word = arg < 468 ? arg * 4 : 468 * 4; break;
+    case NV4097_DRAW_ARRAYS:
+        g.array_ranges++;
+        g.ranges.push_back({arg & 0xFFFFFF, (arg >> 24) + 1});
+        break;
+    case NV4097_DRAW_INDEX_ARRAY:
+        g.index_ranges++;
+        g.ranges.push_back({arg & 0xFFFFFF, (arg >> 24) + 1});
+        break;
+    case NV4097_INLINE_ARRAY: g.inline_words++; break;
     case NV4097_SET_BEGIN_END:
-        if (arg == 0) g.draws++;
+        if (arg != 0) {
+            g.primitive = arg;
+            g.array_ranges = g.index_ranges = g.inline_words = 0;
+            g.ranges.clear();
+            break;
+        }
+        g.draws++;
+        if (!g_shader_dir.empty()) survey_draw();
+        if (renderer_active()) {
+            if (g.inline_words) {
+                static bool reported = false;
+                if (!reported) log("RSX: inline vertex arrays are not drawn yet");
+                reported = true;
+            } else if (!g.ranges.empty()) {
+                DrawCall d{g.primitive, g.index_ranges != 0, g.ranges.data(), g.ranges.size()};
+                renderer_draw(gpu_state(), d);
+            }
+        }
         break;
     case NV0039_BUFFER_NOTIFY: copy_buffer(); break;
     case GCM_FLIP_COMMAND: flip(arg); break;
@@ -312,6 +473,14 @@ void fifo_thread() {
 
 }  // namespace
 
+uint32_t surface_address(uint32_t dma, uint32_t offset) { return address(dma, offset); }
+
+uint32_t location_address(uint32_t location, uint32_t offset) {
+    if (location == 0) return g.setup.local + offset;
+    if (location == 1) return io_address(offset);
+    return 0;
+}
+
 uint32_t io_address(uint32_t offset) {
     uint32_t page = g_io_to_ea[(offset >> 20) & 0xFFF];
     return page ? page + (offset & 0xFFFFF) : 0;
@@ -325,12 +494,18 @@ void start(const Setup& setup) {
     std::thread(fifo_thread).detach();
 }
 
+void set_survey_dir(const char* dir) {
+    g_shader_dir = dir;
+    CreateDirectoryA(dir, nullptr);
+}
+
 void set_display_buffer(uint32_t id, const DisplayBuffer& buffer) { g.display[id & 7] = buffer; }
 uint32_t flip_status() { return g.flip_status; }
 void reset_flip_status() { g.flip_status = 1; }
 uint64_t flips() { return g.flips; }
 
 void dump_stats() {
+    renderer_stats();
     struct Entry { uint32_t method; uint64_t count; };
     std::vector<Entry> entries;
     for (uint32_t i = 0; i < 0x4000; i++)

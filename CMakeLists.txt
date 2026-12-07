@@ -30,6 +30,16 @@ target_compile_options(runtime_tests PRIVATE -Wall -Wextra -Wno-unused-parameter
 target_compile_definitions(runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 add_test(NAME runtime_tests COMMAND runtime_tests)
 
+# The renderer needs the Vulkan SDK (headers, loader, shaderc). VULKAN_SDK is set by the SDK installer.
+find_package(Vulkan REQUIRED COMPONENTS shaderc_combined)
+
+# Decompiles RSX programs saved by simpsons --rsx-survey and compiles them to SPIR-V.
+add_executable(rsx_shader_tool tools/rsx/rsx_shader_tool.cpp runtime/src/rsx_shaders.cpp)
+target_include_directories(rsx_shader_tool PRIVATE runtime/src)
+target_link_libraries(rsx_shader_tool PRIVATE Vulkan::shaderc_combined)
+target_compile_options(rsx_shader_tool PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_definitions(rsx_shader_tool PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+
 if(SIMPSONS_GENERATED_DIR)
     file(GLOB generated_sources CONFIGURE_DEPENDS "${SIMPSONS_GENERATED_DIR}/*.cpp")
     add_library(ppu_generated STATIC ${generated_sources})
@@ -55,6 +65,8 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/hle_cell_gcm.cpp
         runtime/src/rsx.cpp
         runtime/src/window.cpp
+        runtime/src/rsx_shaders.cpp
+        runtime/src/vk_renderer.cpp
         runtime/src/hle_cell_audio.cpp
         runtime/src/hle_cell_pad.cpp
         runtime/src/hle_cell_game.cpp
@@ -65,8 +77,10 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/spu_interpreter.cpp
     )
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    # Vulkan structs are filled as {sType} with the rest zeroed on purpose.
+    set_source_files_properties(runtime/src/vk_renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput user32 gdi32)
+    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
     # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
     target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
 endif()

@@ -32,8 +32,48 @@ uint32_t flip_status();
 void reset_flip_status();
 uint64_t flips();
 
+// Logs each new kind of draw and saves its vertex and fragment programs (vp_<hash>.bin, fp_<hash>.bin) in `dir`.
+void set_survey_dir(const char* dir);
+
 // Prints how often each method was written (part of the thread dump).
 void dump_stats();
+
+// --- Renderer (vk_renderer.cpp) ---
+
+// The RSX state the renderer reads: the register file (by method / 4), the transform program memory and the
+// transform constants (468 x 4 float bits); `constants_version` changes whenever a constant is written.
+struct GpuState {
+    const uint32_t* regs;
+    const uint32_t* vp;
+    const uint32_t* constants;
+    uint64_t constants_version;
+};
+struct DrawRange {
+    uint32_t first, count;  // vertices (DRAW_ARRAYS) or indices (DRAW_INDEX_ARRAY)
+};
+struct DrawCall {
+    uint32_t primitive;  // SET_BEGIN_END argument
+    bool indexed;
+    const DrawRange* ranges;
+    size_t range_count;
+};
+
+struct WindowOptions;
+// Starts Vulkan on the window (or offscreen when headless); false if it cannot, and then the RSX keeps its CPU
+// path (clears in memory, display buffer shown with GDI).
+bool renderer_init(const WindowOptions& options);
+bool renderer_active();
+void renderer_draw(const GpuState& state, const DrawCall& draw);
+void renderer_clear(const GpuState& state, uint32_t mask);
+// Shows the display buffer at `address` (and saves a screenshot when one is due).
+void renderer_flip(uint32_t address, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip);
+// Prints the renderer's counters (part of the thread dump).
+void renderer_stats();
+
+// Guest address of a surface given its context DMA object and offset (rsx.cpp).
+uint32_t surface_address(uint32_t dma, uint32_t offset);
+// Guest address of an offset in local (location 0) or main (location 1) memory.
+uint32_t location_address(uint32_t location, uint32_t offset);
 
 // --- Window (window.cpp) ---
 
@@ -44,6 +84,13 @@ struct WindowOptions {
     int screenshot_every = 0;
 };
 void window_init(const WindowOptions& options);
+// The window's HWND (nullptr when headless).
+void* window_handle();
+// The window stops painting the GDI picture: Vulkan presents to it.
+void window_use_vulkan();
+// Saves a screenshot when `flip` is one of the flips the options ask for; `rgba` is 32-bit RGBA rows.
+bool screenshot_due(uint64_t flip);
+void save_rgba_screenshot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t flip);
 // Shows a 32-bit picture whose pixels are big-endian A8R8G8B8 (or X8R8G8B8) words, `pitch` bytes per row.
 void present(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip);
 

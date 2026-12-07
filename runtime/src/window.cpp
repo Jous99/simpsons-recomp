@@ -1,8 +1,7 @@
 // The window that shows the RSX display buffer, and PNG screenshots of it.
 //
-// For now the picture is copied by the CPU and drawn with GDI (StretchDIBits): the display buffer lives in guest
-// memory because the RSX work done so far (clears, copies) is done there too. The Vulkan renderer will present
-// its own images instead.
+// With the Vulkan renderer (vk_renderer.cpp) the window only hosts the swapchain. Without it, the display buffer
+// in guest memory is copied by the CPU and drawn with GDI (StretchDIBits).
 #include <windows.h>
 
 #include <condition_variable>
@@ -26,6 +25,7 @@ struct Window {
     std::mutex lock;  // the picture below
     std::vector<uint32_t> pixels;  // B8G8R8A8 rows, as GDI wants them
     uint32_t width = 0, height = 0;
+    bool vulkan = false;
 };
 
 Window g_window;
@@ -33,6 +33,10 @@ Window g_window;
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
+        if (g_window.vulkan) {
+            ValidateRect(hwnd, nullptr);
+            return 0;
+        }
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
         RECT client;
@@ -88,6 +92,27 @@ void window_thread(std::condition_variable* ready, std::mutex* ready_lock) {
     }
 }
 
+void save_screenshot(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip);
+
+}  // namespace
+
+bool screenshot_due(uint64_t flip) {
+    return g_window.options.screenshot_dir && g_window.options.screenshot_every > 0 &&
+           flip % static_cast<uint64_t>(g_window.options.screenshot_every) == 0;
+}
+
+void save_rgba_screenshot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t flip) {
+    char path[1024];
+    std::snprintf(path, sizeof(path), "%s/flip_%06llu.png", g_window.options.screenshot_dir,
+                  static_cast<unsigned long long>(flip));
+    if (!write_png(path, rgba, width, height)) rt::log("cannot write %s", path);
+}
+
+void* window_handle() { return g_window.hwnd; }
+void window_use_vulkan() { g_window.vulkan = true; }
+
+namespace {
+
 void save_screenshot(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip) {
     std::vector<uint8_t> rgba(size_t{width} * height * 4);
     for (uint32_t y = 0; y < height; y++) {
@@ -100,10 +125,7 @@ void save_screenshot(const uint8_t* pixels, uint32_t width, uint32_t height, uin
             dst[4 * x + 3] = 0xFF;
         }
     }
-    char path[1024];
-    std::snprintf(path, sizeof(path), "%s/flip_%06llu.png", g_window.options.screenshot_dir,
-                  static_cast<unsigned long long>(flip));
-    if (!write_png(path, rgba.data(), width, height)) rt::log("cannot write %s", path);
+    save_rgba_screenshot(rgba.data(), width, height, flip);
 }
 
 // --- PNG (stored deflate blocks, no compression) ---
@@ -191,9 +213,7 @@ void window_init(const WindowOptions& options) {
 }
 
 void present(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip) {
-    if (g_window.options.screenshot_dir && g_window.options.screenshot_every > 0 &&
-        flip % static_cast<uint64_t>(g_window.options.screenshot_every) == 0)
-        save_screenshot(pixels, width, height, pitch, flip);
+    if (screenshot_due(flip)) save_screenshot(pixels, width, height, pitch, flip);
     if (!g_window.hwnd) return;
     {
         std::lock_guard lock(g_window.lock);

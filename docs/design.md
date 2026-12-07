@@ -119,9 +119,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    game's instructions, section 5); the check against an interpreter or real hardware is still to do.*
 5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses. *Interpreter, MFC and the LV2 SPU
    thread group calls done (section 6); the intro movie decodes on the SPUs.*
-6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Command processor, register
-   state, surface clears, buffer copies, flips through the command buffer and a window done (section 7); the
-   draw path is planned there.*
+6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Done: command processor,
+   program decompilers and a Vulkan 1.1 renderer; the logo movies and the front end menu are drawn (section 7).*
 7. **Android.** Same runtime built with the NDK; first frame on the Thor.
 8. **Performance**: SPU recompilation, shader cache, frame pacing.
 
@@ -252,7 +251,12 @@ code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
 - The flip log reports flips per second, and the RSX's clears, draws and copies so far; the thread dump adds how
   often each RSX method was written and its last value.
 - `--headless` runs without a window; `--screenshots <folder>` writes a PNG of every 60th flip
-  (`--screenshot-every <n>` to change it).
+  (`--screenshot-every <n>` to change it). With Vulkan the screenshot is read back from the GPU.
+- `--rsx-survey <folder>` logs every new kind of draw (primitive, programs, attribute and texture formats, blend
+  and depth) and saves each vertex and fragment program there; `rsx_shader_tool` decompiles and compiles those
+  files offline. `SIMPSONS_VK_VALIDATION=1` turns on the Vulkan validation layer and logs what it reports;
+  `SIMPSONS_VK_NO_BC=1` decodes DXT textures on the CPU as on GPUs without BC formats; `--no-vulkan` goes back
+  to the CPU path.
 - `--autopress <seconds>` presses START and cross in turns, for runs without anyone at the controls.
 - `--peek "[*]address[+offset][:length]"` prints guest memory in every thread dump (`*` reads the address as a
   pointer first); give it several times for several areas.
@@ -303,15 +307,16 @@ that do something act when written:
 | `CLEAR_SURFACE` | Clears color targets A–D and depth/stencil in guest memory, within the surface clip and the scissor, honouring the channel mask (linear surfaces only) |
 | `NV0039` buffer notify | Line copy between local and main memory (format 1:1) |
 | `GCM_FLIP_COMMAND` (`0xFEAC`) | Paced to 60 Hz; shows the display buffer, clears label 1 and sets the flip status to done |
-| `SET_BEGIN_END` | Counted as a draw; nothing is drawn yet |
+| `SET_BEGIN_END`, `DRAW_ARRAYS`, `DRAW_INDEX_ARRAY` | A draw, carried out by the Vulkan renderer |
+| `TRANSFORM_PROGRAM`, `TRANSFORM_CONSTANT` (with their load slots) | Fill the 512-instruction program memory and the 468 constants |
 
 `cellGcmSetFlip` writes the flip command into the game's command buffer, as libgcm does (and bumps `put` for the
 default buffer only), so the flip happens in order with the frame's commands. `cellGcmSetWaitFlip` writes a
 semaphore acquire on label 1. The default buffer's callback hands what was written to the RSX and wraps to the
 start once the RSX has caught up.
 
-The window shows the display buffer from guest memory with GDI. While nothing is drawn, the picture is only what
-clears and copies leave there.
+Without Vulkan (`--no-vulkan`, or no GPU) clears happen in guest memory and the window shows the display buffer
+with GDI.
 
 ### What the front end draws
 
@@ -327,18 +332,39 @@ With the window in place, 40 seconds of the front end (about 1000 flips at 29 fl
   (section 6). It now goes on to the other two logo movies and the menu, which draws about 250 times a frame.
 - No semaphore acquire times out.
 
-### The draw path (next)
+### The draw path
 
-1. **Vertex input**: `SET_VERTEX_DATA_ARRAY_FORMAT/OFFSET` (16 attributes), inline arrays and index buffers,
-   converted from big-endian on upload.
-2. **Shaders**: decompile RSX vertex programs (the 512-slot transform program memory, 128-bit instructions with
-   vector and scalar parts) and fragment programs (in local or main memory, with inline constants) to SPIR-V via
-   GLSL, as RPCS3's decompilers do; cache by hash of the microcode.
-3. **Textures**: the 16 fragment texture units (format, swizzled/linear, remap, filtering); upload from guest
-   memory, invalidated when the game writes there (page protection or hashing).
-4. **Render targets** in Vulkan images, with the surface formats above; copy back to guest memory where the game
-   reads them (display buffer for the window at first, then only when needed).
-5. **Vulkan backend** (Vulkan 1.1, so the same code runs on the Adreno 740): pipeline state from the blend,
-   depth, stencil, cull and viewport registers, one render pass per surface set-up.
+**Programs** (`rsx_shaders.cpp`). Vertex and fragment programs are decompiled to GLSL 4.50 the way RPCS3's
+decompilers do it (their sources document the microcode): one statement per instruction, with swizzles, masks,
+negate/abs, condition codes and conditional writes, saturation and the fragment precision clamps, scale
+modifiers, `IFE`/`LOOP`/`REP`/`BRK`/`RET`, and the texture, pack and unpack instructions. The vertex program's
+position goes through the viewport scale and offset registers to window coordinates and then to Vulkan clip
+space for the surface. The constants embedded in a fragment program become a uniform array that the renderer
+refills from guest memory at every draw, because games patch them in place; the program hash leaves them out.
+shaderc compiles the GLSL to SPIR-V at first use. Not done: vertex program branches and subroutines, the
+fp16/fp32 aliasing of fragment registers (h registers are kept apart), texture coordinate control.
 
-The first target is these video frames: 3 textures, a full-screen quad and one fragment program.
+**Renderer** (`vk_renderer.cpp`, Vulkan 1.1 and only the swapchain extension, so it can run on the Adreno 740):
+
+- Render targets live on the GPU, one image per surface address; a flip blits the image at the display buffer's
+  address into the window (keeping 16:9) or reads it back for a screenshot. Clears are `vkCmdClearAttachments`.
+- Vertex attributes (all seven RSX types, big-endian) are converted to float4 per vertex, and every primitive
+  type (quads, strips, fans, loops, with primitive restart) to an index list. A `DRAW_ARRAYS` or
+  `DRAW_INDEX_ARRAY` range holds at most 256 items, so contiguous ranges continue one primitive: the front end's
+  text is triangle lists split every 256 vertices, which came out garbled when each range was taken on its own.
+- Textures: B8, A8R8G8B8, D8R8G8B8, the 16-bit packed formats, DXT1/3/5 (BC formats, or decoded on the CPU when
+  the GPU has none, as on most Android drivers), X16, Y16_X16 and the float formats; swizzled ones are
+  deswizzled; the remap register becomes the view's component mapping. They are cached by address and format
+  and re-uploaded when a hash of their bytes, checked once per frame, changes. A texture at a render target's
+  address samples that image.
+- Pipelines are cached by programs, vertex layout, topology and blend, depth, stencil, cull and colour-mask state.
+
+What the front end uses, from `--rsx-survey`: two vertex programs and three fragment programs; array draws of
+quads, triangle strips and triangle lists; attributes of float2/float3 positions, UB colours and float2
+coordinates; DXT3 and DXT5 textures (up to 2048x1024), 8-bit linear video planes and a 16x16 A8R8G8B8 one;
+blending and depth tests. The logo movies, the title screen and the "press START" screen render correctly
+(screenshots checked at several points). Not done yet: colour targets B to D (the game sets target `0x19` once
+at start-up), depth textures, cube/3D textures, inline vertex arrays, instancing.
+
+The game asks "Player 1, please reconnect your controller and press START to continue" with `--autopress`: the
+pad side (`cellPad`) is next to look at.
