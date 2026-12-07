@@ -4,7 +4,9 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
-## [Unreleased]
+## [0.2] - 2026-12-07
+
+The game has sound, and holds its 30 frames per second on the PC.
 
 - Sound: the game's audio plays through WASAPI on the default output device (7.1 or stereo). New options
   `--volume 0-100`, `--no-audio` and `--audio-dump <file.wav>`; the launcher has a volume slider (0 = mute).
