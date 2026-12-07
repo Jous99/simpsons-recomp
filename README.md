@@ -51,10 +51,13 @@ The runtime and the Android app are added as they are started; `docs/design.md` 
 Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* component, CMake 3.24+ and Ninja.
 
 ```
-.\scripts\build.ps1 -Tests                  # ppu-recomp and its tests (build\Release)
-.\scripts\recompile.ps1                     # game\...\USRDIR\EBOOT.elf -> generated\ and generated\report.txt
-.\scripts\build.ps1 -Generated -Jobs 8      # also compile the generated code (ppu_generated.lib)
+.\scripts\build.cmd -Tests                  # ppu-recomp and its tests (build\Release)
+.\scripts\recompile.cmd                     # game\...\USRDIR\EBOOT.elf -> generated\ and generated\report.txt
+.\scripts\build.cmd -Generated -Jobs 8      # also compile the generated code (ppu_generated.lib)
 ```
+
+The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even
+when PowerShell scripts are disabled on the system. The system policy is not changed.
 
 `report.txt` lists the functions found, how many instructions are translated and, by kind, what is not
 translated yet. The generated code is about 210 MB of C++ and compiles in about a minute on 16 threads.
