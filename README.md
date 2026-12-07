@@ -1,0 +1,66 @@
+# simpsons-recomp
+
+A native Android (ARM64) port of **The Simpsons Game** (PS3, 2007), built by statically recompiling **your own
+copy** of the game. First target: the AYN Thor (Snapdragon 8 Gen 2, Adreno 740, 8 GB). A Windows build of the
+same runtime is used for development and debugging.
+
+> [!IMPORTANT]
+> This repository **does not contain the game, keys, firmware or executables**, and it does not explain how to
+> get them. You need your own legally owned copy, with its executable already decrypted and readable on disk.
+> Nothing here decrypts or works around any protection. Everything the build creates (generated code, shaders,
+> extracted assets, saves, the APK) comes from your game and stays with you. Never share those files.
+>
+> simpsons-recomp is an independent project and is not affiliated with, authorized or endorsed by Electronic
+> Arts, 20th Television or Sony Interactive Entertainment. "The Simpsons" is a trademark of 20th Television.
+> "PlayStation" and "PS3" are trademarks of Sony Interactive Entertainment Inc.
+
+## How it works
+
+This is **not an emulator**. The PS3 PPU code is translated ahead of time to C++, compiled for ARM64 with the
+Android NDK and linked against a runtime that replaces the PS3 system software:
+
+| Piece | What it does | Status |
+|---|---|---|
+| Inspector | Lists segments, imported libraries/functions and embedded SPU programs of the game's ELF | `tools/` (done) |
+| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | planned |
+| SPU | Runs the embedded SPU programs: interpreter first, recompiled later | planned |
+| HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | planned |
+| RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | planned |
+| Android app | Gradle/NDK project: window, input, audio, file access | planned |
+
+Where it helps, pieces are adapted from RPCS3 (GPL-2.0), which already describes PPU/SPU semantics, the system
+libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md).
+
+## Layout
+
+```
+tools/   research tools (Python, no dependencies)
+tests/   tests for the tools
+docs/    design and notes on this game
+```
+
+The C++ recompiler, runtime and Android app are added as they are started; `docs/design.md` describes where
+each one goes.
+
+## Getting the source
+
+```
+git clone https://git.joustech.space/Jous/simpsons-recomp
+```
+
+## Tools
+
+```
+python tools/ps3_elf_inspect.py <dump>/EBOOT.ELF                 # segments, imports, SPU programs
+python tools/ps3_elf_inspect.py <dump>/EBOOT.ELF --json
+python tools/ps3_elf_inspect.py <dump>/EBOOT.ELF --symbols --names names.txt
+python tools/ps3_elf_inspect.py --nid cellGcmInitBody             # NID of a name
+python -m unittest discover tests
+```
+
+`--names` takes a text file with one function name per line; the tool hashes each name and uses it to name the
+NIDs it finds. The tool refuses a file that is still a signed `SELF` container.
+
+## License
+
+GPL-2.0-only, so code can be shared with RPCS3 (see [LICENSE](LICENSE)).

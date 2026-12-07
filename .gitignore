@@ -1,0 +1,34 @@
+# Game files and everything derived from them: never committed
+game_files/
+PS3_GAME/
+*.iso
+*.pkg
+*.PUP
+*.bin
+*.BIN
+*.elf
+*.self
+*.sprx
+*.prx
+*.rap
+*.edat
+*.sdat
+generated/
+out/
+build/
+
+# Android
+android/.gradle/
+android/local.properties
+android/app/build/
+*.apk
+*.aab
+
+# Python
+__pycache__/
+*.pyc
+
+# Editors
+.vs/
+.vscode/
+.idea/
