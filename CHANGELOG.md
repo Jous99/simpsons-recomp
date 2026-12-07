@@ -6,6 +6,10 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Sound: the game's audio plays through WASAPI on the default output device (7.1 or stereo). New options
+  `--volume 0-100`, `--no-audio` and `--audio-dump <file.wav>`; the launcher has a volume slider (0 = mute).
+- SPU interpreter: single-precision add, subtract, multiply and multiply-add follow the SPU's rules (no
+  infinities or NaNs: results saturate). The menu music came out as a constant full-scale tone without it.
 - Frame rate: the game now holds its 30 frames per second on the PC (it wandered between 21 and 30). Its frame
   limiter sleeps 0.5 ms at a time, and those sleeps lasted 1–2 ms; `sys_timer_usleep`, flip pacing and the
   audio clock now use a high-resolution timer.

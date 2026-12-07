@@ -33,6 +33,8 @@ param(
     # Run options.
     [string]$Resolution = "",
     [switch]$Fullscreen,
+    # Sound volume 0-100 (0 = no sound).
+    [int]$Volume = 100,
     [switch]$Headless,
     [switch]$NoVulkan,
     [switch]$Validation,
@@ -77,6 +79,7 @@ function Start-Game {
     if ($Resolution) { $argList += @("--resolution", $Resolution) }
     if ($Fullscreen) { $argList += "--fullscreen" }
     if ($Headless) { $argList += "--headless" }
+    if ($Volume -le 0) { $argList += "--no-audio" } elseif ($Volume -lt 100) { $argList += @("--volume", "$Volume") }
     if ($NoVulkan) { $argList += "--no-vulkan" }
     if ($Autopress -gt 0) { $argList += @("--autopress", "$Autopress") }
     if ($Screenshots) { $argList += @("--screenshots", $Screenshots) }

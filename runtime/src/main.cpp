@@ -6,6 +6,8 @@
 // --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
 // --resolution <W>x<H> sets the window size (default 1280x720) and --fullscreen starts in borderless full screen
 // (Alt+Enter toggles it); the picture keeps its aspect ratio.
+// Sound goes to the default output device (not with --headless or --no-audio); --volume <0-100> sets its level and
+// --audio-dump <file.wav> also writes everything played to a WAV file.
 // --no-vulkan leaves the GPU out (the RSX then only clears, copies and shows the display buffer).
 // --rsx-survey <folder> logs each new kind of draw and saves its programs there (see tools/rsx).
 //
@@ -14,6 +16,7 @@
 #include <windows.h>
 #include <timeapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -38,12 +41,14 @@ int main(int argc, char** argv) {
     int dump_after = 0, dump_every = 0;
     rsx::WindowOptions window;
     bool no_vulkan = false;
+    int audio = -1;  // -1: on unless --headless
     std::string screenshots;
     for (int i = 2; i < argc; i++) {
         std::string opt = argv[i];
         if (opt == "--headless") { window.headless = true; continue; }
         if (opt == "--no-vulkan") { no_vulkan = true; continue; }
         if (opt == "--fullscreen") { window.fullscreen = true; continue; }
+        if (opt == "--no-audio") { audio = 0; continue; }
         if (i + 1 >= argc) break;
         i++;
         if (opt == "--elf") elf = argv[i];
@@ -59,9 +64,12 @@ int main(int argc, char** argv) {
             int w = 0, h = 0;
             if (std::sscanf(argv[i], "%dx%d", &w, &h) == 2 && w >= 320 && h >= 180) { window.width = w; window.height = h; }
         }
+        else if (opt == "--volume") rt::g_audio_volume = std::clamp(std::atoi(argv[i]), 0, 100) / 100.0f;
+        else if (opt == "--audio-dump") rt::g_audio_dump = argv[i];
         else if (opt == "--profile") rt::g_profile_seconds = std::atoi(argv[i]);
         else if (opt == "--screenshot-every") window.screenshot_every = std::atoi(argv[i]);
     }
+    rt::g_audio_enabled = audio < 0 ? !window.headless : audio != 0;
     if (!fs::exists(game / "PS3_GAME")) {
         std::fprintf(stderr, "%s does not contain PS3_GAME\n", game.string().c_str());
         return 2;

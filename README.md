@@ -80,15 +80,15 @@ The same steps by hand:
 Running it:
 
 ```
-build\Release\simpsons.exe "game\Simpsons Game, The" [--resolution 1920x1080] [--fullscreen]
+build\Release\simpsons.exe "game\Simpsons Game, The" [--resolution 1920x1080] [--fullscreen] [--volume 0-100] [--no-audio]
 ```
 
 The log goes to the console. `--dump-after 30` prints where every thread (PPU and SPU) is after 30 seconds,
 `--dump-every 5` repeats that every 5 seconds, and `--autopress 4`
 presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
-X = circle, A = square, S = triangle). The window shows what the game draws, rendered with Vulkan; there is no
-sound yet. `--headless` runs without the window and `--screenshots <folder>` saves a PNG of every 60th flip;
-`--rsx-survey`, `--peek`, `--watch-write` and `--profile <seconds>` (where each thread spends its time) are diagnostics (see [docs/design.md](docs/design.md)). The game
+X = circle, A = square, S = triangle). The window shows what the game draws, rendered with Vulkan, and the sound plays
+on the default Windows output device (7.1, or mixed down to stereo). `--headless` (which is silent) runs without the window and `--screenshots <folder>` saves a PNG of every 60th flip;
+`--rsx-survey`, `--peek`, `--watch-write`, `--profile <seconds>` (where each thread spends its time) and `--audio-dump <file.wav>` are diagnostics (see [docs/design.md](docs/design.md)). The game
 plays its three logo movies, goes through its menus and into story mode (the first cinematic). Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 

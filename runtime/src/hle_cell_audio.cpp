@@ -1,12 +1,26 @@
 // cellAudio: the game mixes into ring buffers of 256-sample blocks ("ports") and the system consumes one block of
 // each port every 256 / 48000 s, advancing the port's read index and notifying the game's event queues.
 //
-// There is no sound output yet: the blocks are consumed (and cleared) at the right pace but not played.
+// Output goes to the default Windows audio device through WASAPI (shared mode). The device is given what the game
+// produces, 48 kHz 7.1 float, and Windows converts it to the device's own rate and speakers. The device's clock
+// paces the blocks, so the game never runs ahead of or behind the sound card. Without a device (none plugged in,
+// --no-audio) a timer paces them instead. --audio-dump writes a stereo WAV of everything played.
+//
+// Port data: big-endian floats, channels interleaved. 8-channel ports are in the WAVE 7.1 order (front left,
+// front right, centre, LFE, back left, back right, side left, side right); 2-channel ports are front left/right.
 #include <windows.h>
+// Before the audio headers: they declare their GUIDs with DEFINE_GUID.
+#include <initguid.h>
+#include <audioclient.h>
+#include <ksmedia.h>
+#include <mmdeviceapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -14,10 +28,16 @@
 
 namespace rt {
 
+float g_audio_volume = 1.0f;
+bool g_audio_enabled = true;
+std::string g_audio_dump;
+
 namespace {
 
 constexpr uint32_t kMaxPorts = 8;
 constexpr uint32_t kBlockSamples = 256;
+constexpr uint32_t kRate = 48000;
+constexpr uint32_t kChannels = 8;  // what the mixer produces: 7.1
 constexpr uint32_t kStatusClosed = 0x1010, kStatusReady = 1, kStatusRunning = 2;
 constexpr uint32_t CELL_AUDIO_ERROR_NOT_INIT = 0x80310702;
 constexpr uint32_t CELL_AUDIO_ERROR_PORT_FULL = 0x80310707;
@@ -43,29 +63,232 @@ Audio g_audio;
 
 uint32_t block_bytes(const Port& p) { return kBlockSamples * p.channels * 4; }
 
+float be_float(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    v = __builtin_bswap32(v);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+}
+
+// Consumes one block of every running port: mixes it into `out` (256 frames of 7.1), clears it, advances the read
+// indexes and notifies the game.
+void consume_block(float* out) {
+    std::fill(out, out + kBlockSamples * kChannels, 0.0f);
+    std::vector<uint64_t> keys;
+    {
+        std::lock_guard lock(g_audio.lock);
+        for (uint32_t i = 0; i < kMaxPorts; i++) {
+            Port& p = g_audio.ports[i];
+            if (p.status != kStatusRunning) continue;
+            uint32_t index_addr = g_audio.indexes + 8 * i;
+            uint64_t index = ppu::read64(index_addr);
+            uint8_t* block = ppu::host(p.address + static_cast<uint32_t>(index) * block_bytes(p));
+            float gain = p.level;
+            for (uint32_t s = 0; s < kBlockSamples; s++)
+                for (uint32_t c = 0; c < p.channels; c++)
+                    out[s * kChannels + c] += gain * be_float(block + 4 * (s * p.channels + c));
+            // The block just played is cleared, as the system does, so a stalled game falls silent.
+            std::memset(block, 0, block_bytes(p));
+            ppu::write64(index_addr, (index + 1) % p.blocks);
+        }
+        keys = g_audio.keys;
+    }
+    for (uint64_t key : keys) event_queue_send_by_key(key, 0, 0, 0, 0);
+}
+
+// 7.1 -> stereo, for the WAV dump and for devices that refuse 7.1.
+void downmix(const float* in, float* out, uint32_t frames) {
+    constexpr float k = 0.7071f;
+    for (uint32_t i = 0; i < frames; i++) {
+        const float* f = in + i * kChannels;
+        float l = f[0] + k * f[2] + k * f[4] + k * f[6];
+        float r = f[1] + k * f[2] + k * f[5] + k * f[7];
+        out[2 * i] = std::clamp(l, -1.0f, 1.0f);
+        out[2 * i + 1] = std::clamp(r, -1.0f, 1.0f);
+    }
+}
+
+// --- WAV dump (16-bit stereo) ----------------------------------------------------------------------
+
+struct WavDump {
+    std::FILE* f = nullptr;
+    uint32_t bytes = 0;
+
+    void open(const std::string& path) {
+        f = std::fopen(path.c_str(), "wb");
+        if (!f) { log("--audio-dump: cannot write %s", path.c_str()); return; }
+        write_header();
+        log("audio: writing %s", path.c_str());
+    }
+    void write_header() {
+        auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+        auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+        std::fseek(f, 0, SEEK_SET);
+        std::fwrite("RIFF", 1, 4, f); u32(36 + bytes); std::fwrite("WAVEfmt ", 1, 8, f);
+        u32(16); u16(1); u16(2); u32(kRate); u32(kRate * 4); u16(4); u16(16);
+        std::fwrite("data", 1, 4, f); u32(bytes);
+        std::fseek(f, 0, SEEK_END);
+    }
+    void write(const float* block8) {
+        if (!f) return;
+        float stereo[kBlockSamples * 2];
+        downmix(block8, stereo, kBlockSamples);
+        int16_t pcm[kBlockSamples * 2];
+        for (uint32_t i = 0; i < kBlockSamples * 2; i++) pcm[i] = static_cast<int16_t>(stereo[i] * 32767.0f);
+        std::fwrite(pcm, sizeof(pcm), 1, f);
+        bytes += sizeof(pcm);
+        if ((bytes / sizeof(pcm)) % 188 == 0) {  // about once a second, so a killed process leaves a valid file
+            write_header();
+            std::fflush(f);
+        }
+    }
+};
+
+// --- WASAPI ----------------------------------------------------------------------------------------
+
+template <class T>
+void release(T*& p) {
+    if (p) p->Release();
+    p = nullptr;
+}
+
+struct Device {
+    IAudioClient* client = nullptr;
+    IAudioRenderClient* render = nullptr;
+    HANDLE event = nullptr;
+    UINT32 buffer_frames = 0;
+    uint32_t channels = 0;  // 8, or 2 when the device takes only stereo
+    uint32_t target = 0;    // frames to keep queued in the device
+
+    bool open() {
+        IMMDeviceEnumerator* devices = nullptr;
+        IMMDevice* device = nullptr;
+        bool ok = false;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                                       reinterpret_cast<void**>(&devices))) &&
+            SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, &device))) {
+            for (uint32_t ch : {8u, 2u}) {
+                if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))))
+                    break;
+                WAVEFORMATEXTENSIBLE wf{};
+                wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+                wf.Format.nChannels = static_cast<WORD>(ch);
+                wf.Format.nSamplesPerSec = kRate;
+                wf.Format.wBitsPerSample = 32;
+                wf.Format.nBlockAlign = static_cast<WORD>(4 * ch);
+                wf.Format.nAvgBytesPerSec = kRate * 4 * ch;
+                wf.Format.cbSize = sizeof(wf) - sizeof(WAVEFORMATEX);
+                wf.Samples.wValidBitsPerSample = 32;
+                wf.dwChannelMask = ch == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_STEREO;
+                wf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+                DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+                              AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                if (SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000 /* 40 ms */, 0,
+                                                 &wf.Format, nullptr))) {
+                    channels = ch;
+                    ok = true;
+                    break;
+                }
+                release(client);
+            }
+        }
+        release(device);
+        release(devices);
+        if (!ok) return false;
+        if (!event) event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        REFERENCE_TIME period = 0;
+        client->GetDevicePeriod(&period, nullptr);
+        if (FAILED(client->SetEventHandle(event)) || FAILED(client->GetBufferSize(&buffer_frames)) ||
+            FAILED(client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render))) ||
+            FAILED(client->Start())) {
+            close();
+            return false;
+        }
+        // Keep about three blocks plus two device periods queued: low latency, no gaps.
+        uint32_t period_frames = static_cast<uint32_t>(period * kRate / 10000000);
+        target = std::min<uint32_t>(buffer_frames, 3 * kBlockSamples + 2 * period_frames);
+        log("audio: WASAPI, %u channels, buffer %u frames, keeping %u queued (%.1f ms)", channels, buffer_frames,
+            target, 1000.0 * target / kRate);
+        return true;
+    }
+
+    void close() {
+        if (client) client->Stop();
+        release(render);
+        release(client);
+    }
+
+    // Frames queued in the device, or -1 if it is gone (unplugged, default device changed).
+    int64_t queued() {
+        UINT32 padding = 0;
+        return SUCCEEDED(client->GetCurrentPadding(&padding)) ? padding : -1;
+    }
+
+    bool write(const float* block8) {
+        BYTE* data = nullptr;
+        if (FAILED(render->GetBuffer(kBlockSamples, &data))) return false;
+        float* out = reinterpret_cast<float*>(data);
+        if (channels == kChannels) std::memcpy(out, block8, kBlockSamples * kChannels * 4);
+        else downmix(block8, out, kBlockSamples);
+        if (g_audio_volume != 1.0f)
+            for (uint32_t i = 0; i < kBlockSamples * channels; i++) out[i] *= g_audio_volume;
+        return SUCCEEDED(render->ReleaseBuffer(kBlockSamples, 0));
+    }
+};
+
 void audio_thread() {
     set_host_thread_name("audio");
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     using clock = std::chrono::steady_clock;
-    const auto period = std::chrono::nanoseconds(1'000'000'000LL * kBlockSamples / 48000);
+    const auto period = std::chrono::nanoseconds(1'000'000'000LL * kBlockSamples / kRate);
+
+    WavDump dump;
+    if (!g_audio_dump.empty()) dump.open(g_audio_dump);
+    Device dev;
+    bool have_device = g_audio_enabled && dev.open();
+    if (g_audio_enabled && !have_device) log("audio: no output device; the game's audio runs silently");
     auto next = clock::now() + period;
+    auto retry = clock::now() + std::chrono::seconds(2);
+    float block[kBlockSamples * kChannels];
+
     while (g_audio.running) {
-        sleep_until(next);
-        next += period;
-        std::vector<uint64_t> keys;
-        {
-            std::lock_guard lock(g_audio.lock);
-            for (uint32_t i = 0; i < kMaxPorts; i++) {
-                Port& p = g_audio.ports[i];
-                if (p.status != kStatusRunning) continue;
-                uint32_t index_addr = g_audio.indexes + 8 * i;
-                uint64_t index = ppu::read64(index_addr);
-                // The block just played is cleared, as the system does, so a stalled game falls silent.
-                std::memset(ppu::host(p.address + static_cast<uint32_t>(index) * block_bytes(p)), 0, block_bytes(p));
-                ppu::write64(index_addr, (index + 1) % p.blocks);
+        if (have_device) {
+            WaitForSingleObject(dev.event, 100);
+            // Fill up to the target: the device's consumption decides when the game's blocks are played.
+            for (;;) {
+                int64_t q = dev.queued();
+                if (q < 0) {
+                    log("audio: the output device went away; reopening");
+                    dev.close();
+                    have_device = false;
+                    next = clock::now();
+                    retry = clock::now() + std::chrono::seconds(1);
+                    break;
+                }
+                if (q + kBlockSamples > dev.target) break;
+                consume_block(block);
+                dump.write(block);
+                if (!dev.write(block)) break;
             }
-            keys = g_audio.keys;
+        } else {
+            // No device: a timer paces the blocks; try to get a device back now and then.
+            sleep_until(next);
+            next += period;
+            consume_block(block);
+            dump.write(block);
+            if (g_audio_enabled && clock::now() >= retry) {
+                have_device = dev.open();
+                retry = clock::now() + std::chrono::seconds(2);
+            }
         }
-        for (uint64_t key : keys) event_queue_send_by_key(key, 0, 0, 0, 0);
+    }
+    dev.close();
+    if (dump.f) {
+        dump.write_header();
+        std::fclose(dump.f);
     }
 }
 

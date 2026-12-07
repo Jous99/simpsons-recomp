@@ -20,7 +20,7 @@ $SettingsPath = Join-Path $DataDir "launcher.json"
 $Exe = Join-Path $Root "build\Release\simpsons.exe"
 
 # --- Settings ------------------------------------------------------------------------------------
-$cfg = [ordered]@{ Game = "game\Simpsons Game, The"; Resolution = "1280x720"; Fullscreen = $false; Vulkan = $true; Console = $false; Jobs = 8 }
+$cfg = [ordered]@{ Game = "game\Simpsons Game, The"; Resolution = "1280x720"; Fullscreen = $false; Volume = 100; Vulkan = $true; Console = $false; Jobs = 8 }
 if (Test-Path $SettingsPath) {
     try {
         $saved = Get-Content $SettingsPath -Raw | ConvertFrom-Json
@@ -143,6 +143,12 @@ function Get-GamePath {
         <TextBlock Style="{StaticResource Label}" Text="Resolution"/>
         <ComboBox x:Name="Resolution" FontSize="14" Height="30" VerticalContentAlignment="Center"/>
         <CheckBox x:Name="Fullscreen" Content="Full screen (Alt+Enter switches in game)"/>
+        <TextBlock Style="{StaticResource Label}" Text="Sound volume"/>
+        <DockPanel>
+          <TextBlock x:Name="VolumeText" DockPanel.Dock="Right" Width="54" TextAlignment="Right" FontFamily="Segoe UI Black"
+                     FontSize="14" Foreground="#2B1B0E" VerticalAlignment="Center"/>
+          <Slider x:Name="Volume" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center"/>
+        </DockPanel>
         <CheckBox x:Name="Vulkan" Content="Vulkan renderer (off: plain picture, no 3D)"/>
         <CheckBox x:Name="ShowConsole" Content="Show the game's log console"/>
         <TextBlock Style="{StaticResource Label}" Text="Game folder (the one holding PS3_GAME)"/>
@@ -193,7 +199,7 @@ function Get-GamePath {
 
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($name in "Sky", "Backdrop", "Logo", "TitleText", "Icon", "Resolution", "Fullscreen", "Vulkan", "ShowConsole",
+foreach ($name in "Sky", "Backdrop", "Logo", "TitleText", "Icon", "Resolution", "Fullscreen", "Volume", "VolumeText", "Vulkan", "ShowConsole",
                   "GameFolder", "Browse", "GameState", "Play", "PlayText", "BuildPlay", "Build", "Recompile", "Setup",
                   "Saves", "LogToggle", "LogPanel", "Log", "Busy", "Status") {
     $ui[$name] = $window.FindName($name)
@@ -266,6 +272,12 @@ foreach ($s in $sizes) {
 }
 if ($ui.Resolution.SelectedIndex -lt 0) { $ui.Resolution.SelectedIndex = 0 }
 $ui.Fullscreen.IsChecked = [bool]$cfg.Fullscreen
+$ui.Volume.Value = [Math]::Max(0, [Math]::Min(100, [int]$cfg.Volume))
+function Update-VolumeText {
+    $v = [int]$ui.Volume.Value
+    $ui.VolumeText.Text = if ($v -eq 0) { "Mute" } else { "$v %" }
+}
+Update-VolumeText
 $ui.Vulkan.IsChecked = [bool]$cfg.Vulkan
 $ui.ShowConsole.IsChecked = [bool]$cfg.Console
 $ui.GameFolder.Text = $cfg.Game
@@ -273,6 +285,7 @@ $ui.GameFolder.Text = $cfg.Game
 function Read-Controls {
     $cfg.Resolution = $ui.Resolution.SelectedItem.Tag
     $cfg.Fullscreen = [bool]$ui.Fullscreen.IsChecked
+    $cfg.Volume = [int]$ui.Volume.Value
     $cfg.Vulkan = [bool]$ui.Vulkan.IsChecked
     $cfg.Console = [bool]$ui.ShowConsole.IsChecked
     $cfg.Game = $ui.GameFolder.Text.Trim()
@@ -365,6 +378,8 @@ function Start-Game {
     $argList = @("`"$(Get-GamePath)`"", "--resolution", $cfg.Resolution)
     if ($cfg.Fullscreen) { $argList += "--fullscreen" }
     if (-not $cfg.Vulkan) { $argList += "--no-vulkan" }
+    if ([int]$cfg.Volume -le 0) { $argList += "--no-audio" }
+    elseif ([int]$cfg.Volume -lt 100) { $argList += @("--volume", "$([int]$cfg.Volume)") }
     $psi = $null
     if ($cfg.Console) {
         $psi = New-Object Diagnostics.ProcessStartInfo $Exe, ($argList -join " ")
@@ -459,6 +474,8 @@ $ui.Browse.Add_Click({
 $ui.GameFolder.Add_LostFocus({ Read-Controls; Update-Pictures; Update-Buttons })
 foreach ($c in "Fullscreen", "Vulkan", "ShowConsole") { $ui[$c].Add_Click({ Read-Controls }) }
 $ui.Resolution.Add_SelectionChanged({ Read-Controls })
+$ui.Volume.Add_ValueChanged({ Update-VolumeText })
+$ui.Volume.Add_LostMouseCapture({ Read-Controls })
 $window.Add_Closing({
     Read-Controls
     if ($script:job -and -not $script:job.Process.HasExited) { & taskkill.exe /F /T /PID $script:job.Process.Id | Out-Null }

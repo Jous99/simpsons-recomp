@@ -81,7 +81,7 @@ if(SIMPSONS_GENERATED_DIR)
     # Vulkan structs are filled as {sType} with the rest zeroed on purpose.
     set_source_files_properties(runtime/src/vk_renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
+    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm ole32 xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
     # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
     target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
 endif()

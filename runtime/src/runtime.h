@@ -95,6 +95,10 @@ uint64_t current_thread_id();
 const char* current_thread_name();
 // Names the calling host thread in the log when it is not a PPU thread (SPU threads, system services).
 void set_host_thread_name(const std::string& name);
+// Sound output (hle_cell_audio.cpp): master volume 0..1, output on or off, WAV file of everything played.
+extern float g_audio_volume;
+extern bool g_audio_enabled;
+extern std::string g_audio_dump;
 // Sleeps with sub-millisecond accuracy (a high-resolution waitable timer): Sleep() and std::this_thread sleeps
 // round up to the 1 ms timer tick and often last 1-2 ms, which breaks the game's frame limiter (it sleeps 0.5 ms
 // at a time until the frame time is up).

@@ -3,8 +3,8 @@
 // shuffle masks, float conversions, the reciprocal estimate tables).
 //
 // Single precision float: the SPU has no NaN, infinity or denormals. Operations here use host floats and flush
-// denormal results to zero, which matches what game code relies on; values with the maximum exponent are not
-// treated as the SPU's extended range (rare in practice; the comparisons do handle them).
+// denormal results to zero; add, multiply and fused multiply-add treat the maximum exponent as the SPU's extended
+// range and saturate instead of producing infinity or NaN (see spu_add).
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -114,6 +114,58 @@ inline float cmp_value(float v) {
     if ((bits & 0x7f800000) == 0) return 0.0f;
     if ((bits & 0x7f800000) == 0x7f800000) bits &= ~0x00800000u;
     return std::bit_cast<float>(bits);
+}
+
+// The SPU's single precision has no infinities or NaNs: exponent 255 is an extended range of finite values (up to
+// about 2^129), results beyond it saturate to the largest magnitude, and results below 2^-126 are zero. On the host,
+// 0 * FREST(0) would be NaN and a large product infinity; game code (EA's audio mixer, for one) relies on the SPU
+// behaviour. Ordinary operands and results take the host path; the rest are computed in double precision.
+inline double spu_to_double(float v) {
+    uint32_t bits = std::bit_cast<uint32_t>(v);
+    uint32_t e = (bits >> 23) & 0xff;
+    if (e == 0) return 0.0;
+    double m = 1.0 + static_cast<double>(bits & 0x7fffff) * 0x1p-23;
+    double d = std::ldexp(m, static_cast<int>(e) - 127);
+    return (bits & 0x80000000) ? -d : d;
+}
+
+inline float spu_from_double(double d) {
+    double m = std::fabs(d);
+    if (!(m >= 0x1p-126)) return 0.0f;  // underflow (and NaN, which cannot come from SPU operands)
+    uint32_t sign = d < 0 ? 0x80000000u : 0;
+    int e;
+    m = std::frexp(m, &e);  // m in [0.5, 1)
+    int biased = e - 1 + 127;
+    if (biased > 255) return std::bit_cast<float>(sign | 0x7fffffffu);
+    uint32_t frac = static_cast<uint32_t>((m * 2.0 - 1.0) * 0x1p23);  // truncated: the SPU rounds toward zero
+    return std::bit_cast<float>(sign | (static_cast<uint32_t>(biased) << 23) | frac);
+}
+
+inline bool ordinary(float v) { return (std::bit_cast<uint32_t>(v) & 0x7f800000) != 0x7f800000; }
+
+inline float spu_add(float a, float b) {
+    a = flush(a), b = flush(b);
+    if (ordinary(a) && ordinary(b)) {
+        float r = a + b;
+        if (ordinary(r)) return flush(r);
+    }
+    return spu_from_double(spu_to_double(a) + spu_to_double(b));
+}
+inline float spu_mul(float a, float b) {
+    a = flush(a), b = flush(b);
+    if (ordinary(a) && ordinary(b)) {
+        float r = a * b;
+        if (ordinary(r)) return flush(r);
+    }
+    return spu_from_double(spu_to_double(a) * spu_to_double(b));
+}
+inline float spu_fma(float a, float b, float c) {  // a * b + c
+    a = flush(a), b = flush(b), c = flush(c);
+    if (ordinary(a) && ordinary(b) && ordinary(c)) {
+        float r = std::fma(a, b, c);
+        if (ordinary(r)) return flush(r);
+    }
+    return spu_from_double(spu_to_double(a) * spu_to_double(b) + spu_to_double(c));
 }
 
 inline uint32_t mask(bool c) { return c ? 0xffffffffu : 0; }
@@ -511,27 +563,27 @@ OP(FSMB) { uint32_t bits = RA.u32[3]; Reg r; for (int i = 0; i < 16; i++) r.u8[i
 
 // --- Single precision ---------------------------------------------------------------------------------------
 
-OP(FA) FLOATS(in(a.f[i]) + in(b.f[i]))
-OP(FS) FLOATS(in(a.f[i]) - in(b.f[i]))
-OP(FM) FLOATS(in(a.f[i]) * in(b.f[i]))
+OP(FA) FLOATS(spu_add(a.f[i], b.f[i]))
+OP(FS) FLOATS(spu_add(a.f[i], -b.f[i]))
+OP(FM) FLOATS(spu_mul(a.f[i], b.f[i]))
 OP(FMA) {
     const Reg a = RA, b = RB, c = RC;
     Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = flush(std::fma(in(a.f[i]), in(b.f[i]), in(c.f[i])));
+    for (int i = 0; i < 4; i++) r.f[i] = spu_fma(a.f[i], b.f[i], c.f[i]);
     RT4 = r;
     return kNext;
 }
 OP(FMS) {
     const Reg a = RA, b = RB, c = RC;
     Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = flush(std::fma(in(a.f[i]), in(b.f[i]), -in(c.f[i])));
+    for (int i = 0; i < 4; i++) r.f[i] = spu_fma(a.f[i], b.f[i], -c.f[i]);
     RT4 = r;
     return kNext;
 }
 OP(FNMS) {
     const Reg a = RA, b = RB, c = RC;
     Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = flush(-std::fma(in(a.f[i]), in(b.f[i]), -in(c.f[i])));
+    for (int i = 0; i < 4; i++) r.f[i] = -spu_fma(a.f[i], b.f[i], -c.f[i]);
     RT4 = r;
     return kNext;
 }

@@ -37,7 +37,7 @@ image needs well under 32 MB of the 256 MB main memory.
 | `cellSysutil` | 17 | system callbacks, save data, dialogs, video/audio settings |
 | `sysPrxForUser` | 14 | threads, mutexes, lightweight mutexes, heap, TLS, `sys_process_exit` |
 | `sys_fs` | 14 | files: map `/dev_bdvd/PS3_GAME` to the user's dump on the device |
-| `cellAudio` | 9 | output ports (up to 8 channels): mix down to AAudio |
+| `cellAudio` | 9 | output ports (up to 8 channels): WASAPI on Windows (section 9), AAudio on Android |
 | `cellMic` | 9 | voice chat: stub as "no microphone" |
 | `cellAdec` | 8 | audio decoder (probably ATRAC3+ or MP3 for `audiostreams/`) |
 | `cellCelpEnc` | 8 | voice chat codec: stub |
@@ -228,7 +228,7 @@ thread per PPU thread and per SPU thread.
 | `hle_cell_gcm.cpp` | RSX set-up: local memory, I/O mapping, command buffer, control register, labels, display buffers. Flips and waits for flips are written into the command buffer, as libgcm does |
 | `rsx.cpp` | The RSX command processor (section 7) |
 | `window.cpp` | The window (GDI for now), and PNG screenshots of flips |
-| `hle_cell_audio.cpp` | Audio ports consumed at 48 kHz in 256-sample blocks, with notification events; no sound output yet |
+| `hle_cell_audio.cpp` | Audio ports consumed at 48 kHz in 256-sample blocks, with notification events, played through WASAPI (section 9) |
 | `hle_cell_pad.cpp` | One DualShock 3 from XInput or the keyboard |
 | `hle_cell_game.cpp` | Game data check (calls the game's callback) |
 | `hle_cell_save_data.cpp` | Save games: list, fixed and auto save/load with the game's list, fixed, stat and file callbacks. Saves go to `data/dev_hdd0/home/00000001/savedata/<folder>/`, written to a working folder and then swapped in. No dialogs yet: the focused save (or the new one the game offers) is chosen and confirmations are answered yes; the delete dialog is cancelled |
@@ -406,3 +406,26 @@ ppu-recomp is: the kernel and its job modules are loaded into local store by DMA
 records each piece of SPU code it runs (by a hash of its bytes and its LS address), a tool turns the recorded
 code into C++ ahead of time, and the runtime runs the compiled version when the hash matches, falling back to
 the interpreter otherwise. `sleep_us` also needs a POSIX version (`clock_nanosleep`) for Android.
+
+## 9. Sound
+
+The game opens one `cellAudio` port: 8 channels, 8 blocks of 256 samples, big-endian floats in the 7.1 order
+(front left, front right, centre, LFE, back left, back right, side left, side right). It never calls
+`cellAdec`: its audio thread (`RWAC Dac`, EA's RenderWare audio core) decodes and mixes on the SPU kernel as
+jobs, and the music streams (`menu_mus.mus`, `loc_mus.mus`) are read by a PPU thread.
+
+`hle_cell_audio.cpp` plays the ports through WASAPI in shared mode, 48 kHz float, 7.1 when the device takes it
+(Windows mixes it down for stereo devices; the runtime does its own downmix if only stereo opens). The device's
+own clock paces the game: each time the device wants data, the audio thread consumes blocks (mixing every
+running port at its level, clearing the block and notifying the port's event queues, as the system does) until
+about three blocks plus two device periods are queued, some 20 ms. Without a device, or when it goes away, a
+timer consumes the blocks at the same rate so the game keeps running, and the device is opened again every
+two seconds. `--volume` scales only what goes to the device; `--no-audio` (and `--headless`) keep the timer.
+`--audio-dump <file.wav>` writes the mix as 16-bit stereo, to check sound without listening.
+
+The first output was the menu music as a constant +1.0, the game's own clamp of its mixer output. The SPU's
+single precision has no infinities or NaNs: exponent 255 is an extended range of finite values, results beyond
+it saturate, and `frest` of zero gives the largest value, which times zero is zero. On the host, the same steps
+give NaN, which stayed in the mixer's filter state. `spu_interpreter.cpp` now does `fa`, `fs`, `fm`, `fma`, `fms`
+and `fnms` the SPU's way (in double precision when an operand or the host result has exponent 255; the usual
+case keeps the host path), and the music plays.

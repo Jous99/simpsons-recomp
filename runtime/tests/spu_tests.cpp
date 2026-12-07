@@ -117,6 +117,30 @@ void test_interpreter() {
     CHECK(t.gpr[30].u32[3] == 2);
 }
 
+// The SPU has no infinities or NaNs: 0 * FREST(0) is 0, overflow saturates, exponent 255 is a finite range.
+void test_float_range() {
+    Fixture f;
+    spu::Thread& t = *f.t;
+    f.load({
+        ri16(0x81, 40, 0),         // il r40, 0
+        rr(0x1b8, 41, 40, 0),      // frest r41, r40       (maximum exponent)
+        rr(0x2c6, 42, 41, 40),     // fm r42, r41, r40     (0, not NaN)
+        ri16(0x82, 43, 0x7f00),    // ilhu r43, 0x7f00     (2^127)
+        rr(0x2c6, 44, 43, 43),     // fm r44, r43, r43     (saturates)
+        rr(0x2c4, 45, 43, 43),     // fa r45, r43, r43     (2^128: exponent 255, finite)
+        ri16(0x82, 46, 0x3fc0),    // ilhu r46, 0x3fc0     (1.5)
+        rrr(0xe, 47, 41, 40, 46),  // fma r47, r41, r40, r46  (0 * max + 1.5)
+        rr(0x2c5, 48, 45, 43),     // fs r48, r45, r43     (2^128 - 2^127 = 2^127)
+        0x00003fff,                // stop
+    });
+    spu::run(t);
+    CHECK(t.gpr[42].u32[3] == 0);
+    CHECK(t.gpr[44].u32[3] == 0x7fffffff);
+    CHECK(t.gpr[45].u32[3] == 0x7f800000);
+    CHECK(t.gpr[47].u32[3] == 0x3fc00000);
+    CHECK(t.gpr[48].u32[3] == 0x7f000000);
+}
+
 // Guest memory for the MFC tests.
 alignas(128) uint8_t g_memory[0x4000];
 
@@ -182,6 +206,7 @@ void test_mfc() {
 
 int run_spu_tests() {
     test_interpreter();
+    test_float_range();
     test_mfc();
     return failures;
 }
