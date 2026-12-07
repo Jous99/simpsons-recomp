@@ -53,7 +53,7 @@ The runtime and the Android app are added as they are started; `docs/design.md` 
 Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* component, CMake 3.24+ and Ninja.
 
 ```
-.\scripts\build.cmd -Tests                  # ppu-recomp and its tests (build\Release)
+.\scripts\build.cmd -Tests                  # ppu-recomp, recompiler and runtime tests (build\Release)
 .\scripts\recompile.cmd                     # game\...\USRDIR\EBOOT.elf -> generated\ and generated\report.txt
 .\scripts\build.cmd -Generated -Jobs 8      # also compile the generated code and the runtime (simpsons.exe)
 ```
@@ -67,7 +67,8 @@ build\Release\simpsons.exe "game\Simpsons Game, The"
 The log goes to the console. `--dump-after 30` prints where every thread is after 30 seconds and `--autopress 4`
 presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
 X = circle, A = square, S = triangle). There is no window or sound yet: the game runs its front end without
-graphics.
+graphics. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
+copied between the two.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even
 when PowerShell scripts are disabled on the system. The system policy is not changed.
