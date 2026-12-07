@@ -7,9 +7,12 @@ decrypted executable here once known: generated code, function lists and patches
 
 | Field | Value |
 |---|---|
-| Title ID (BLES/BLUS) | to be recorded |
-| Version (`PARAM.SFO` `APP_VER`) | to be recorded |
-| `EBOOT.ELF` SHA-256 | to be recorded |
+| Title ID | BLES00142 (Europe, disc) |
+| Version (`PARAM.SFO` `APP_VER` / `VERSION`) | 01.00 / 01.00 |
+| Minimum system version (`PS3_SYSTEM_VER`) | 01.93 |
+| Executables | `USRDIR/EBOOT.BIN` only, no game `.sprx` modules |
+| `EBOOT.BIN` (signed SELF) SHA-256 | `73019ff7264b1b0fbcaeac3572994e66e4a1163bd6ceeee333cd9af6d495c5a6` |
+| `EBOOT.ELF` (decrypted) SHA-256 | to be recorded |
 | SDK version (`PT_PROC_PARAM`) | to be recorded |
 | Imported libraries / functions | to be recorded |
 | Embedded SPU programs | to be recorded |
