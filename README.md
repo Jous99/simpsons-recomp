@@ -36,12 +36,14 @@ libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md)
 ```
 recompiler/        ppu-recomp (C++20) and its tests
 runtime/include/   PPU state and guest memory helpers used by the generated code
+runtime/src/       the runtime: memory, threads, LV2 system calls, system libraries (simpsons.exe)
 scripts/           build.ps1 (build), recompile.ps1 (run ppu-recomp on your EBOOT.elf)
 tools/             research tools (Python, no dependencies)
 tests/             tests for the tools
 docs/              design and notes on this game
 game/              your copy of the game (ignored by git)
 generated/         output of ppu-recomp (ignored by git)
+data/              saves and other files the game writes (ignored by git)
 ```
 
 The runtime and the Android app are added as they are started; `docs/design.md` describes where each one goes.
@@ -53,8 +55,19 @@ Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* compone
 ```
 .\scripts\build.cmd -Tests                  # ppu-recomp and its tests (build\Release)
 .\scripts\recompile.cmd                     # game\...\USRDIR\EBOOT.elf -> generated\ and generated\report.txt
-.\scripts\build.cmd -Generated -Jobs 8      # also compile the generated code (ppu_generated.lib)
+.\scripts\build.cmd -Generated -Jobs 8      # also compile the generated code and the runtime (simpsons.exe)
 ```
+
+Running it:
+
+```
+build\Release\simpsons.exe "game\Simpsons Game, The"
+```
+
+The log goes to the console. `--dump-after 30` prints where every thread is after 30 seconds and `--autopress 4`
+presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
+X = circle, A = square, S = triangle). There is no window or sound yet: the game runs its front end without
+graphics.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even
 when PowerShell scripts are disabled on the system. The system policy is not changed.

@@ -23,4 +23,29 @@ if(SIMPSONS_GENERATED_DIR)
     target_link_libraries(ppu_generated PUBLIC ppu_runtime_headers)
     # Every guest instruction becomes a block and many labels are never used.
     target_compile_options(ppu_generated PRIVATE -Wno-unused-label -Wno-unused-variable -fbracket-depth=1024)
+    # Line tables only: a host address maps to a line of the generated code, and each line is one guest
+    # instruction, so fault reports can name the guest instruction.
+    target_compile_options(ppu_generated PRIVATE -gline-tables-only -gcodeview)
+
+    # The runtime and the game: simpsons.exe <game folder>.
+    add_executable(simpsons
+        runtime/src/main.cpp
+        runtime/src/memory.cpp
+        runtime/src/loader.cpp
+        runtime/src/thread.cpp
+        runtime/src/lv2.cpp
+        runtime/src/hle.cpp
+        runtime/src/hle_sys_prx_for_user.cpp
+        runtime/src/hle_cell_fs.cpp
+        runtime/src/hle_misc.cpp
+        runtime/src/hle_cell_gcm.cpp
+        runtime/src/hle_cell_audio.cpp
+        runtime/src/hle_cell_pad.cpp
+        runtime/src/hle_cell_game.cpp
+    )
+    target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput)
+    # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
+    target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
 endif()

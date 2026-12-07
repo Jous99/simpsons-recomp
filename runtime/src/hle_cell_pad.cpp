@@ -1,0 +1,171 @@
+// cellPad: one DualShock 3 in port 0, read from the first XInput controller or, failing that, the keyboard.
+//
+// Keyboard: arrows = D-pad, Enter = START, Backspace = SELECT, Z = cross, X = circle, A = square, S = triangle,
+// Q / W = L1 / R1, 1 / 2 = L2 / R2. For unattended runs, --autopress presses START and cross in turns.
+#include <windows.h>
+#include <xinput.h>
+
+#include "hle.h"
+
+namespace rt {
+
+int g_autopress_seconds = 0;
+
+namespace {
+
+constexpr uint32_t kMaxPads = 127;
+constexpr uint32_t CELL_PAD_ERROR_INVALID_PARAMETER = 0x80121104;
+constexpr uint32_t CELL_PAD_ERROR_NO_DEVICE = 0x80121107;
+
+// Digital button bits, CELL_PAD_BTN_OFFSET_DIGITAL1 (word 2) and DIGITAL2 (word 3).
+constexpr uint16_t kSelect = 0x01, kL3 = 0x02, kR3 = 0x04, kStart = 0x08, kUp = 0x10, kRight = 0x20, kDown = 0x40,
+                   kLeft = 0x80;
+constexpr uint16_t kL2 = 0x01, kR2 = 0x02, kL1 = 0x04, kR1 = 0x08, kTriangle = 0x10, kCircle = 0x20, kCross = 0x40,
+                   kSquare = 0x80;
+
+struct State {
+    uint16_t digital1 = 0, digital2 = 0;
+    uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
+    uint8_t l2 = 0, r2 = 0;
+};
+
+uint8_t stick(SHORT v, bool invert) {
+    int x = (v + 32768) >> 8;
+    return static_cast<uint8_t>(invert ? 255 - x : x);
+}
+
+State read_xinput(bool& connected) {
+    State s;
+    XINPUT_STATE xs{};
+    connected = XInputGetState(0, &xs) == ERROR_SUCCESS;
+    if (!connected) return s;
+    const XINPUT_GAMEPAD& g = xs.Gamepad;
+    auto b = [&](WORD mask) { return (g.wButtons & mask) != 0; };
+    if (b(XINPUT_GAMEPAD_BACK)) s.digital1 |= kSelect;
+    if (b(XINPUT_GAMEPAD_LEFT_THUMB)) s.digital1 |= kL3;
+    if (b(XINPUT_GAMEPAD_RIGHT_THUMB)) s.digital1 |= kR3;
+    if (b(XINPUT_GAMEPAD_START)) s.digital1 |= kStart;
+    if (b(XINPUT_GAMEPAD_DPAD_UP)) s.digital1 |= kUp;
+    if (b(XINPUT_GAMEPAD_DPAD_RIGHT)) s.digital1 |= kRight;
+    if (b(XINPUT_GAMEPAD_DPAD_DOWN)) s.digital1 |= kDown;
+    if (b(XINPUT_GAMEPAD_DPAD_LEFT)) s.digital1 |= kLeft;
+    if (b(XINPUT_GAMEPAD_A)) s.digital2 |= kCross;
+    if (b(XINPUT_GAMEPAD_B)) s.digital2 |= kCircle;
+    if (b(XINPUT_GAMEPAD_X)) s.digital2 |= kSquare;
+    if (b(XINPUT_GAMEPAD_Y)) s.digital2 |= kTriangle;
+    if (b(XINPUT_GAMEPAD_LEFT_SHOULDER)) s.digital2 |= kL1;
+    if (b(XINPUT_GAMEPAD_RIGHT_SHOULDER)) s.digital2 |= kR1;
+    s.l2 = g.bLeftTrigger;
+    s.r2 = g.bRightTrigger;
+    if (s.l2 > 30) s.digital2 |= kL2;
+    if (s.r2 > 30) s.digital2 |= kR2;
+    s.lx = stick(g.sThumbLX, false);
+    s.ly = stick(g.sThumbLY, true);
+    s.rx = stick(g.sThumbRX, false);
+    s.ry = stick(g.sThumbRY, true);
+    return s;
+}
+
+State read_keyboard() {
+    State s;
+    // Only while this program's console has the focus, so typing elsewhere does not reach the game.
+    HWND console = GetConsoleWindow();
+    if (!console || GetForegroundWindow() != console) return s;
+    auto k = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    if (k(VK_BACK)) s.digital1 |= kSelect;
+    if (k(VK_RETURN)) s.digital1 |= kStart;
+    if (k(VK_UP)) s.digital1 |= kUp;
+    if (k(VK_RIGHT)) s.digital1 |= kRight;
+    if (k(VK_DOWN)) s.digital1 |= kDown;
+    if (k(VK_LEFT)) s.digital1 |= kLeft;
+    if (k('Z')) s.digital2 |= kCross;
+    if (k('X')) s.digital2 |= kCircle;
+    if (k('A')) s.digital2 |= kSquare;
+    if (k('S')) s.digital2 |= kTriangle;
+    if (k('Q')) s.digital2 |= kL1;
+    if (k('W')) s.digital2 |= kR1;
+    if (k('1')) { s.digital2 |= kL2; s.l2 = 255; }
+    if (k('2')) { s.digital2 |= kR2; s.r2 = 255; }
+    return s;
+}
+
+State read_pad() {
+    bool connected = false;
+    State s = read_xinput(connected);
+    if (!connected) s = read_keyboard();
+    // Unattended runs: press START and then cross for a moment, in turns, every g_autopress_seconds.
+    if (g_autopress_seconds > 0) {
+        static const auto start = GetTickCount64();
+        uint64_t ms = GetTickCount64() - start, period = 1000ull * g_autopress_seconds;
+        if (ms % period < 150) s.digital1 |= (ms / period) % 2 ? 0 : kStart;
+        if (ms % period < 150 && (ms / period) % 2) s.digital2 |= kCross;
+    }
+    return s;
+}
+
+void cellPadInit(ppu::Context& ctx) { ctx.r[3] = CELL_OK; }
+void cellPadEnd(ppu::Context& ctx) { ctx.r[3] = CELL_OK; }
+
+// CellPadInfo: u32 max_connect, u32 now_connect, u32 system_info, u16 vendor_id[127], u16 product_id[127],
+// u8 status[127].
+void cellPadGetInfo(ppu::Context& ctx) {
+    uint32_t info = arg32(ctx, 0);
+    std::memset(ppu::host(info), 0, 12 + 2 * kMaxPads * 2 + kMaxPads);
+    ppu::write32(info, 7);
+    ppu::write32(info + 4, 1);
+    ppu::write16(info + 12, 0x054C);                     // Sony
+    ppu::write16(info + 12 + 2 * kMaxPads, 0x0268);      // DUALSHOCK 3
+    ppu::write8(info + 12 + 4 * kMaxPads, 1);            // CELL_PAD_STATUS_CONNECTED
+    ctx.r[3] = CELL_OK;
+}
+
+// CellPadData: s32 len, u16 button[64].
+void cellPadGetData(ppu::Context& ctx) {
+    uint32_t port = arg32(ctx, 0), data = arg32(ctx, 1);
+    if (!data) { ctx.r[3] = CELL_PAD_ERROR_INVALID_PARAMETER; return; }
+    if (port != 0) { ctx.r[3] = CELL_PAD_ERROR_NO_DEVICE; return; }
+    State s = read_pad();
+    uint16_t w[24] = {};
+    w[1] = (0x7 << 4) | (24 / 2);
+    w[2] = s.digital1;
+    w[3] = s.digital2;
+    w[4] = s.rx;
+    w[5] = s.ry;
+    w[6] = s.lx;
+    w[7] = s.ly;
+    // Pressure: right, left, up, down, triangle, circle, cross, square, L1, R1, L2, R2.
+    auto p = [](bool on) { return static_cast<uint16_t>(on ? 255 : 0); };
+    w[8] = p(s.digital1 & kRight);
+    w[9] = p(s.digital1 & kLeft);
+    w[10] = p(s.digital1 & kUp);
+    w[11] = p(s.digital1 & kDown);
+    w[12] = p(s.digital2 & kTriangle);
+    w[13] = p(s.digital2 & kCircle);
+    w[14] = p(s.digital2 & kCross);
+    w[15] = p(s.digital2 & kSquare);
+    w[16] = p(s.digital2 & kL1);
+    w[17] = p(s.digital2 & kR1);
+    w[18] = s.l2;
+    w[19] = s.r2;
+    w[20] = 512;  // motion sensors at rest
+    w[21] = 399;
+    w[22] = 512;
+    w[23] = 512;
+    ppu::write32(data, 24);
+    for (int i = 0; i < 24; i++) ppu::write16(data + 4 + 2 * i, w[i]);
+    ctx.r[3] = CELL_OK;
+}
+
+void cellPadInfoSensorMode(ppu::Context& ctx) { ctx.r[3] = 0; }  // the sensors are off
+
+}  // namespace
+
+void register_cell_pad() {
+    hle_register("cellPadInit", cellPadInit);
+    hle_register("cellPadEnd", cellPadEnd);
+    hle_register("cellPadGetInfo", cellPadGetInfo);
+    hle_register("cellPadGetData", cellPadGetData);
+    hle_register("cellPadInfoSensorMode", cellPadInfoSensorMode);
+}
+
+}  // namespace rt

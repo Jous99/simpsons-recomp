@@ -113,7 +113,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    instruction becomes a call to a trap that logs its address, so the output always compiles. *Done, see
    section 5.*
 3. **Boot on Windows.** Runtime with memory, PPU threads, LV2 syscalls and stubs for every imported function.
-   Goal: reach `main` and log the first calls into the system libraries.
+   Goal: reach `main` and log the first calls into the system libraries. *Done, and past it: the game runs its
+   front end loop at 60 frames per second without graphics (section 6).*
 4. **VMX and FPU** coverage, checked against an interpreter on the same inputs. *Translation done (100% of the
    game's instructions, section 5); the check against an interpreter or real hardware is still to do.*
 5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses.
@@ -206,3 +207,48 @@ with RPCS3's interpreter on the same inputs; that comparison is the remaining pa
 
 Recompiling takes about 5 seconds. The 62 indirect jumps left after milestone 2 were switch tables with
 negative offsets, now recognised.
+
+## 6. Runtime (milestone 3)
+
+`runtime/src/` builds, with the generated code, into `simpsons.exe <game folder>`. One host process, one host
+thread per PPU thread.
+
+| File | What it does |
+|---|---|
+| `memory.cpp` | 4 GB reservation for the guest address space, committed by region: executable, user memory (`0x30000000`), RSX local memory (`0xC0000000`), stacks (`0xD0000000`), runtime data visible to the guest (`0x40000000`) |
+| `loader.cpp` | Loads `PT_LOAD` segments, reads `PT_TLS` and `PT_PROC_PARAM` (stack size, malloc page size, SDK version) |
+| `thread.cpp` | PPU threads, TLS, the main thread's start-up registers (RPCS3's convention), calls into guest code, fault reports, thread dump |
+| `lv2.cpp` | System calls: processes, threads, mutexes, condition variables, semaphores, event flags, event queues and ports, time, memory, TTY. Unknown calls are logged once and return `CELL_OK` |
+| `hle.cpp` | Dispatch by NID. `tools/nid_names.txt` names every NID (`tools/gen_nid_table.py` writes `nid_table.inc`); an unimplemented function is logged once and returns `CELL_OK` |
+| `hle_sys_prx_for_user.cpp` | Lightweight mutexes, TLS, threads, process exit |
+| `hle_cell_fs.cpp` | Files: `/dev_bdvd` and `/app_home` map to the game folder, `/dev_hdd0` to `data/` |
+| `hle_cell_gcm.cpp` | RSX set-up: local memory, I/O mapping, command buffer, control register, labels, flips (paced to 60 Hz). A command processor follows the command buffer and carries out reference and semaphore commands; it draws nothing yet |
+| `hle_cell_audio.cpp` | Audio ports consumed at 48 kHz in 256-sample blocks, with notification events; no sound output yet |
+| `hle_cell_pad.cpp` | One DualShock 3 from XInput or the keyboard |
+| `hle_cell_game.cpp` | Game data check (calls the game's callback) |
+| `hle_misc.cpp` | Video mode (720p), system settings, clock, `cellSync` mutex, "offline" answers for the network and NP |
+
+Host functions that the guest calls through a function descriptor (callbacks the system gives the game) get
+code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
+
+### Diagnostics
+
+- A fault prints the guest registers and the host call stack. The generated code is compiled with line tables,
+  so each frame names the guest instruction (`sub_006322B0+0x696 (guest 0x0063241c)`).
+- `--dump-after <seconds>` prints every thread's call stack and how many times each system call and library
+  function has been called. Useful to find what a stalled game waits for.
+- `--autopress <seconds>` presses START and cross in turns, for runs without anyone at the controls.
+
+### Where it stands on BLES00142
+
+The game reaches `main`, sets up the RSX, audio, pad and its 30-odd threads, reads its Lua scripts and the front
+end's strings and music stream, and runs its front end loop at 60 flips per second. Found and fixed on the way:
+
+- The import stub saves the caller's TOC at 40(r1) and the caller reloads r2 from there: `hle_call` does the
+  same, or r2 comes back as 0.
+- The game manages its own command buffer ring and installs its own callback; it waits on the control
+  register's `ref` value, so the RSX side has to carry out `SET_REFERENCE` and semaphores, not only move `get`.
+- The game data check must call the game's callback; without it the game never leaves the start-up screen.
+
+Next: `cellSaveData` (the game retries `cellSaveDataAutoSave2` in a loop), the SPU thread groups (created and
+started but not run: milestone 5) and a window with the RSX output (milestone 6).

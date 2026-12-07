@@ -33,3 +33,6 @@ __pycache__/
 .vs/
 .vscode/
 .idea/
+
+# Writable data of the runtime (saves, caches)
+/data/
