@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
             if (name.starts_with("ppu_") && entry.path().extension() == ".cpp") fs::remove(entry.path());
         }
 
-        std::string decls = std::string(kHeader) + "#pragma once\n#include \"ppu/context.h\"\n\n";
+        std::string decls = std::string(kHeader) + "#pragma once\n#include \"ppu/context.h\"\n#include \"ppu/fpu.h\"\n#include \"ppu/vmx.h\"\n\n";
         for (const Function& fn : functions) decls += std::format("void {}(ppu::Context& ctx);\n", function_name(fn.start));
         write_file(outdir / "functions.h", decls);
 

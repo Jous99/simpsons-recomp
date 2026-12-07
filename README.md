@@ -22,7 +22,7 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | Piece | What it does | Status |
 |---|---|---|
 | Inspector | Lists segments, imported libraries/functions and embedded SPU programs of the game's ELF | `tools/` (done) |
-| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: integer, branch, CR, load/store and switch tables done (96.5% of the game's instructions); FPU and VMX next |
+| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: translates 100% of the game's instructions (integer, FPU, VMX, switch tables); not run yet |
 | SPU | Runs the embedded SPU programs: interpreter first, recompiled later | planned |
 | HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | planned |
 | RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | planned |

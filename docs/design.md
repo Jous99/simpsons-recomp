@@ -114,7 +114,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    section 5.*
 3. **Boot on Windows.** Runtime with memory, PPU threads, LV2 syscalls and stubs for every imported function.
    Goal: reach `main` and log the first calls into the system libraries.
-4. **VMX and FPU** coverage, checked against an interpreter on the same inputs.
+4. **VMX and FPU** coverage, checked against an interpreter on the same inputs. *Translation done (100% of the
+   game's instructions, section 5); the check against an interpreter or real hardware is still to do.*
 5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses.
 6. **RSX.** Command parser and Vulkan backend on Windows until the first frame.
 7. **Android.** Same runtime built with the NDK; first frame on the Thor.
@@ -140,11 +141,11 @@ These notes back `tools/ps3_elf_inspect.py`.
 - Embedded SPU programs are ELF32, big-endian, `e_machine` 23 (`EM_SPU`), stored inside the PPU file's data.
 - A file starting with `SCE\0` is still a signed `SELF` container; the tools need the decrypted ELF.
 
-## 5. Recompiler (milestone 2)
+## 5. Recompiler (milestones 2 and 4)
 
 `ppu-recomp <EBOOT.elf> <dir>` writes `functions.h`, `ppu_NNN.cpp` (2000 functions per file),
 `function_table.cpp` and `report.txt`. Every guest function becomes `void sub_XXXXXXXX(ppu::Context&)`; the
-helpers it calls are in `runtime/include/ppu/context.h`.
+helpers it calls are in `runtime/include/ppu/` (`context.h` integer, memory and CR; `fpu.h`; `vmx.h`).
 
 **Function discovery.** Starts come from the `.opd` descriptors, the targets of `bl` and the import
 trampolines. A function runs until the next start or the end of its code section. Falling off the end calls
@@ -164,29 +165,44 @@ the next function (that is what the guest does).
 | other `bctr` | `ppu::call_indirect(ctx, ctr); return;` |
 | import trampoline | `ppu::hle_call(ctx, NID)` |
 
-**Switch tables.** The compiler places them right after the `bctr`: one offset per case, relative to the start
-of the table. A table is accepted only if every target is inside the function, after the table and 4-byte
-aligned; its words are then data, not instructions.
+**Switch tables.** The compiler places them right after the `bctr`: one signed offset per case, relative to the
+start of the table (cases placed before the table have negative offsets). Entries are read while they point
+inside the function on a 4-byte boundary; the table is accepted if no target falls inside the table itself.
+Its words are then data, not instructions. All 570 `bctr` of the game are switch tables.
 
-**Semantics** follow 64-bit mode on the Cell PPU: effective addresses are truncated to 32 bits, 32-bit rotates
-see the low word duplicated in both halves, `divw`/`divwu` by zero give 0, and `lwarx`/`stwcx.` are a
-compare-and-swap against the value read. The overflow-recording forms (`addo` etc.) are not translated yet.
+**Integer semantics** follow 64-bit mode on the Cell PPU: effective addresses are truncated to 32 bits, 32-bit
+rotates see the low word duplicated in both halves, `divw`/`divwu` by zero give 0, and `lwarx`/`stwcx.` are a
+compare-and-swap against the value read. The overflow-recording forms (`addo` etc.) are not translated; the
+game does not use them.
 
-### First run on BLES00142
+**FPU.** Registers are host doubles. Single precision instructions compute in double and round the result to
+float. The multiply-add family is fused (`std::fma`), as on the PPU. `fcmpu`/`fcmpo` set LT/GT/EQ/UN.
+`fctiw[z]`/`fctid[z]` saturate and give `0x80000000…` for NaN. Known simplifications: the FPSCR is only
+stored (no exception or FPRF bits are updated, so record forms copy whatever it holds into CR1), the rounding
+mode is assumed to be round-to-nearest, and `fres`/`frsqrte` return exact results instead of the hardware's
+estimates.
 
-| | |
-|---|---|
-| Functions | 41,249 (39,257 from `.opd`, 1,992 more from calls); 180 import trampolines |
-| Instructions | 2,716,348 |
-| Translated | 2,622,454 (96.54%) |
-| Switch tables | 508 recovered (7,283 table words) |
-| Other indirect jumps | 62 |
-| Unresolved branches | 0 |
-| Recompile time | about 5 s |
-| Generated C++ | about 210 MB in 21 files; compiles with no errors in about 1 minute (16 threads, -O3) |
+**VMX.** A `V128` keeps its bytes in guest (big-endian) order, so `lvx`/`stvx` are 16-byte copies and the
+permutes (`vperm`, `vsldoi`, splats, merges, `lvsl`/`lvsr`) use the guest's byte indices unchanged; arithmetic
+byte-swaps each element. Float operations flush denormal inputs and results to zero (the Cell's default
+non-Java mode). `vmaddfp`/`vnmsubfp` are fused. Saturating conversions and adds set VSCR[SAT]; compare record
+forms set CR6. The Cell-specific `lvlx`/`lvrx`/`stvlx`/`stvrx` load or store the left or right part of an
+unaligned quadword. `vrefp`/`vrsqrtefp` are exact, like the FPU estimates.
 
-What is left is the FPU and VMX work of milestone 4. The largest groups: `lvx`/`stvx` (23,873), `fcmpu`
-(8,466), `fmuls` (8,113), `fsubs` (6,477), `vmaddfp` (5,739), `fmr` (5,228), `fmadds` (4,665), `fadds` (3,578),
-`vspltw` (3,214), `vaddfp` (2,736). The full list is in `generated/report.txt`.
+These choices are covered by `recompiler/tests/tests.cpp`. They have not yet been compared with a real PS3 or
+with RPCS3's interpreter on the same inputs; that comparison is the remaining part of milestone 4.
 
-Before milestone 3 the remaining 62 indirect jumps need a look: some may be switch tables with another layout.
+### Results on BLES00142
+
+| | Milestone 2 | Milestone 4 |
+|---|---|---|
+| Functions | 41,249 (39,257 from `.opd`, 1,992 from calls); 180 import trampolines | same |
+| Instructions | 2,716,348 | 2,714,251 (the rest are switch table words) |
+| Translated | 96.54% | **100%** |
+| Switch tables | 508 | 570 (9,380 table words) |
+| Other indirect jumps | 62 | 0 |
+| Unresolved branches | 0 | 0 |
+| Generated C++ | about 210 MB; compiles in about 1 minute | 213 MB; compiles with no errors or warnings in 77 s (16 threads, -O3) |
+
+Recompiling takes about 5 seconds. The 62 indirect jumps left after milestone 2 were switch tables with
+negative offsets, now recognised.

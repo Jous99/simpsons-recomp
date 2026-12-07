@@ -3,7 +3,14 @@
 #include <cstdlib>
 #include <vector>
 
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
 #include "ppu/context.h"
+#include "ppu/fpu.h"
+#include "ppu/vmx.h"
 #include "translate.hpp"
 
 namespace ppu {
@@ -107,6 +114,148 @@ void test_memory() {
     ppu::g_base = nullptr;
 }
 
+uint64_t bits(double d) { return std::bit_cast<uint64_t>(d); }
+
+void test_fpu() {
+    CHECK(ppu::to_single(0.1) == double(0.1f));
+    CHECK(bits(ppu::fctiw(3.7, true)) == 3);
+    CHECK(bits(ppu::fctiw(3.5, false)) == 4);            // round to nearest even
+    CHECK(bits(ppu::fctiw(2.5, false)) == 2);
+    CHECK(bits(ppu::fctiw(-1.0, true)) == 0xFFFFFFFFu);  // low word only
+    CHECK(bits(ppu::fctiw(1e20, true)) == 0x7FFFFFFFu);
+    CHECK(bits(ppu::fctiw(-1e20, true)) == 0x80000000u);
+    CHECK(bits(ppu::fctiw(NAN, true)) == 0x80000000u);
+    CHECK(bits(ppu::fctid(-2.9, true)) == uint64_t(-2));
+    CHECK(bits(ppu::fctid(1e30, true)) == 0x7FFFFFFFFFFFFFFFULL);
+    CHECK(ppu::fcfid(std::bit_cast<double>(uint64_t(-5))) == -5.0);
+    CHECK(ppu::fsel(0.0, 1.0, 2.0) == 2.0 && ppu::fsel(-0.5, 1.0, 2.0) == 1.0 && ppu::fsel(NAN, 1.0, 2.0) == 1.0);
+
+    ppu::Context ctx{};
+    ppu::fcmp(ctx, 1, 1.0, 2.0);
+    CHECK(ctx.cr[4] == 1 && ctx.cr[5] == 0 && ctx.cr[6] == 0 && ctx.cr[7] == 0);
+    ppu::fcmp(ctx, 1, NAN, 2.0);
+    CHECK(ctx.cr[4] == 0 && ctx.cr[5] == 0 && ctx.cr[6] == 0 && ctx.cr[7] == 1);
+
+    ppu::mtfsf(ctx, 0x01, std::bit_cast<double>(uint64_t{0x3}));  // field 7: rounding mode bits
+    CHECK(ctx.fpscr == 0x3);
+    CHECK(bits(ppu::mffs(ctx)) == 0x3);
+    ppu::mtfsfi(ctx, 0, 0x9);
+    CHECK(ctx.fpscr == 0x90000003u);
+    ppu::mtfsb(ctx, 0, false);
+    CHECK(ctx.fpscr == 0x10000003u);
+}
+
+ppu::V128 words(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    ppu::V128 v;
+    ppu::set_u32(v, 0, a);
+    ppu::set_u32(v, 1, b);
+    ppu::set_u32(v, 2, c);
+    ppu::set_u32(v, 3, d);
+    return v;
+}
+
+ppu::V128 floats(float a, float b, float c, float d) {
+    return words(std::bit_cast<uint32_t>(a), std::bit_cast<uint32_t>(b), std::bit_cast<uint32_t>(c),
+                 std::bit_cast<uint32_t>(d));
+}
+
+bool same(const ppu::V128& x, const ppu::V128& y) { return std::memcmp(x.b, y.b, 16) == 0; }
+
+void test_vmx_memory() {
+    std::vector<uint8_t> mem(64);
+    for (int i = 0; i < 64; i++) mem[i] = uint8_t(i);
+    ppu::g_base = mem.data();
+
+    ppu::V128 v = ppu::lvx(0x13);  // aligned down to 0x10
+    CHECK(v.b[0] == 0x10 && v.b[15] == 0x1F && ppu::u32(v, 0) == 0x10111213u);
+    ppu::stvx(0x20, v);
+    CHECK(mem[0x20] == 0x10 && mem[0x2F] == 0x1F);
+
+    ppu::V128 sl = ppu::lvsl(0x13);
+    CHECK(sl.b[0] == 3 && sl.b[15] == 18);
+    ppu::V128 sr = ppu::lvsr(0x13);
+    CHECK(sr.b[0] == 13 && sr.b[15] == 28);
+
+    // lvlx at ea + lvrx at ea + 16, OR'ed, is the unaligned quadword at ea.
+    for (int i = 0; i < 64; i++) mem[i] = uint8_t(i);
+    ppu::V128 left = ppu::lvlx(0x13), right = ppu::lvrx(0x23);
+    ppu::V128 un = ppu::vor(left, right);
+    for (int i = 0; i < 16; i++) CHECK(un.b[i] == 0x13 + i);
+    CHECK(same(ppu::lvrx(0x20), ppu::V128{}));
+
+    ppu::V128 ones = ppu::vspltisb(-1);
+    ppu::stvlx(0x13, ones);
+    CHECK(mem[0x12] == 0x12 && mem[0x13] == 0xFF && mem[0x1F] == 0xFF && mem[0x20] == 0x20);
+    ppu::stvrx(0x23, ones);
+    CHECK(mem[0x1F] == 0xFF && mem[0x20] == 0xFF && mem[0x22] == 0xFF && mem[0x23] == 0x23);
+
+    ppu::V128 w = words(0x11223344, 0x55667788, 0x99AABBCC, 0xDDEEFF00);
+    ppu::stvewx(0x34, w);  // element 1 (offset 4 within the quadword)
+    CHECK(ppu::read32(0x34) == 0x55667788u);
+    ppu::g_base = nullptr;
+}
+
+void test_vmx_permutes() {
+    ppu::V128 a = words(0x00010203, 0x04050607, 0x08090A0B, 0x0C0D0E0F);
+    ppu::V128 b = words(0x10111213, 0x14151617, 0x18191A1B, 0x1C1D1E1F);
+    ppu::V128 rev = words(0x1F1E1D1C, 0x1B1A1918, 0x17161514, 0x13121110);
+    CHECK(same(ppu::vperm(a, b, rev), rev));
+    CHECK(same(ppu::vsldoi(a, b, 4), words(0x04050607, 0x08090A0B, 0x0C0D0E0F, 0x10111213)));
+    CHECK(same(ppu::vspltw(a, 2), words(0x08090A0B, 0x08090A0B, 0x08090A0B, 0x08090A0B)));
+    CHECK(same(ppu::vsplth(a, 1), words(0x02030203, 0x02030203, 0x02030203, 0x02030203)));
+    CHECK(same(ppu::vspltisw(-2), words(0xFFFFFFFE, 0xFFFFFFFE, 0xFFFFFFFE, 0xFFFFFFFE)));
+    CHECK(same(ppu::vmrg(a, b, 4, false), words(0x00010203, 0x10111213, 0x04050607, 0x14151617)));
+    CHECK(same(ppu::vmrg(a, b, 4, true), words(0x08090A0B, 0x18191A1B, 0x0C0D0E0F, 0x1C1D1E1F)));
+    CHECK(same(ppu::vmrg(a, b, 1, false), words(0x00100111, 0x02120313, 0x04140515, 0x06160717)));
+    CHECK(same(ppu::vsel(a, b, words(0xFFFFFFFF, 0, 0xFFFF0000, 0)),
+               words(0x10111213, 0x04050607, 0x18190A0B, 0x0C0D0E0F)));
+    ppu::V128 by8 = words(0, 0, 0, 8 * 3);  // vslo/vsro take the octet count from the last byte
+    CHECK(same(ppu::vslo(a, by8), words(0x03040506, 0x0708090A, 0x0B0C0D0E, 0x0F000000)));
+    CHECK(same(ppu::vsro(a, by8), words(0x00000000, 0x01020304, 0x05060708, 0x090A0B0C)));
+    CHECK(same(ppu::vsl(words(0x80000000, 0, 0, 1), words(0, 0, 0, 1)), words(0, 0, 0, 2)));
+    CHECK(same(ppu::vpkuwum(a, b), words(0x02030607, 0x0A0B0E0F, 0x12131617, 0x1A1B1E1F)));
+    CHECK(same(ppu::vupksh(words(0xFFFE0001, 0, 0, 0), false), words(0xFFFFFFFE, 1, 0, 0)));
+}
+
+void test_vmx_arith() {
+    ppu::Context ctx{};
+    ppu::V128 x = floats(1.0f, 2.0f, -3.0f, 0.5f), y = floats(4.0f, 0.5f, 3.0f, 0.25f);
+    CHECK(same(ppu::vaddfp(x, y), floats(5.0f, 2.5f, 0.0f, 0.75f)));
+    CHECK(same(ppu::vmaddfp(x, y, y), floats(8.0f, 1.5f, -6.0f, 0.375f)));  // x * y + y
+    CHECK(same(ppu::vnmsubfp(x, y, y), floats(-0.0f, -0.5f, 12.0f, 0.125f)));  // -(x * y - y)
+    CHECK(same(ppu::vmaxfp(x, y), floats(4.0f, 2.0f, 3.0f, 0.5f)));
+
+    // Denormals are flushed to zero (non-Java mode).
+    float tiny = std::numeric_limits<float>::denorm_min();
+    ppu::V128 d = ppu::vaddfp(floats(tiny, 0, 0, 0), floats(0, 0, 0, 0));
+    CHECK(ppu::u32(d, 0) == 0);
+
+    CHECK(same(ppu::vcfsx(words(uint32_t(-8), 8, 3, 0), 2), floats(-2.0f, 2.0f, 0.75f, 0.0f)));
+    CHECK(same(ppu::vctsxs(ctx, floats(1.5f, -1.5f, 3e9f, -3e9f), 0),
+               words(1, uint32_t(-1), 0x7FFFFFFF, 0x80000000)));
+    CHECK(ctx.vscr & 1);  // saturated
+    ctx.vscr = 0;
+    CHECK(same(ppu::vctuxs(ctx, floats(2.5f, -0.25f, 0, 0), 1), words(5, 0, 0, 0)) && ctx.vscr == 0);
+    CHECK(same(ppu::vctuxs(ctx, floats(-0.5f, 0, 0, 0), 1), words(0, 0, 0, 0)) && ctx.vscr == 1);  // -1 saturates
+
+    CHECK(same(ppu::vsumsws(ctx, words(1, 2, 3, 4), words(0, 0, 0, 10)), words(0, 0, 0, 20)));
+    CHECK(same(ppu::vadduhm(words(0xFFFF0001, 0, 0, 0), words(0x00010001, 0, 0, 0)), words(0x00000002, 0, 0, 0)));
+    CHECK(same(ppu::vsraw(words(0x80000000, 16, 0, 0), words(4, 2, 0, 0)), words(0xF8000000, 4, 0, 0)));
+
+    ppu::V128 eq = ppu::vcmpeqfp(x, x);
+    ppu::vcmp_record(ctx, eq);
+    CHECK(ctx.cr[24] == 1 && ctx.cr[26] == 0);
+    ppu::V128 gt = ppu::vcmpgtfp(x, y);
+    CHECK(same(gt, words(0, 0xFFFFFFFF, 0, 0xFFFFFFFF)));
+    ppu::vcmp_record(ctx, gt);
+    CHECK(ctx.cr[24] == 0 && ctx.cr[26] == 0);
+    ppu::V128 bounds = ppu::vcmpbfp(floats(0.5f, 2.0f, -2.0f, 0), floats(1.0f, 1.0f, 1.0f, 1.0f));
+    CHECK(same(bounds, words(0, 0x80000000, 0x40000000, 0)));
+    ppu::vcmpbfp_record(ctx, bounds);
+    CHECK(ctx.cr[26] == 0);
+    CHECK(same(ppu::vcmpgtuh(words(0x00020001, 0, 0, 0), words(0x00010002, 0, 0, 0)), words(0xFFFF0000, 0, 0, 0)));
+}
+
 }  // namespace
 
 int main() {
@@ -117,6 +266,10 @@ int main() {
     test_divide();
     test_cr();
     test_memory();
+    test_fpu();
+    test_vmx_memory();
+    test_vmx_permutes();
+    test_vmx_arith();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

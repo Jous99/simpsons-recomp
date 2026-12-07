@@ -63,21 +63,23 @@ public:
         }
     }
 
-    // The compiler places switch tables right after the bctr that uses them: one 32-bit offset per case,
-    // relative to the start of the table. Accept a table only if every target lands inside this function,
-    // after the table, on an instruction boundary.
+    // The compiler places switch tables right after the bctr that uses them: one signed 32-bit offset per
+    // case, relative to the start of the table (cases before the table have negative offsets). Read entries
+    // while they point inside this function on an instruction boundary, then accept the table only if no
+    // target lands inside the table itself.
     void find_jump_table(uint32_t bctr) {
         uint32_t base = bctr + 4;
         std::vector<uint32_t> targets;
         for (uint32_t a = base; a < fn_.end; a += 4) {
-            uint32_t w = fetch(a);
-            if (w == 0 || (w >> 26) != 0 || (w & 3)) break;
-            targets.push_back(base + w);
+            int32_t offset = int32_t(fetch(a));
+            uint32_t target = base + uint32_t(offset);
+            if (offset == 0 || (offset & 3) || !local(target)) break;
+            targets.push_back(target);
         }
         if (targets.empty()) return;
         uint32_t table_end = base + uint32_t(targets.size()) * 4;
         for (uint32_t t : targets) {
-            if (t < table_end || !local(t)) return;
+            if (t >= base && t < table_end) return;
         }
         for (uint32_t a = base; a < table_end; a += 4) data_.insert(a);
         for (uint32_t t : targets) labels_.insert(t);
@@ -258,6 +260,9 @@ private:
     std::string translate(Insn i, uint32_t addr);
     std::string translate_op19(Insn i, uint32_t addr);
     std::string translate_op31(Insn i, uint32_t addr);
+    std::string translate_vmx(Insn i);
+    std::string translate_vmx_memory(Insn i);
+    std::string translate_fpu(Insn i);
 
     const Program& p_;
     const Function& fn_;
@@ -340,6 +345,8 @@ std::string Translator::translate(Insn i, uint32_t addr) {
         }
         return "";
     }
+    case 4: return translate_vmx(i);
+    case 59: case 63: return translate_fpu(i);
     case 31: return translate_op31(i, addr);
     case 32: return load("read32", "", rd, ra, d_ea, false);
     case 33: return load("read32", "", rd, ra, du_ea, true);
@@ -435,6 +442,8 @@ std::string Translator::translate_op31(Insn i, uint32_t addr) {
     unsigned rd = i.rd(), ra = i.ra(), rb = i.rb();
     std::string x_ea = std::format("{} + {}", RA0(ra), R(rb));
     std::string xu_ea = std::format("{} + {}", R(ra), R(rb));
+
+    if (std::string vmx = translate_vmx_memory(i); !vmx.empty()) return vmx;
 
     // sradi (XS-form, 9-bit extended opcode).
     if (((i.raw >> 2) & 0x1ff) == 413) {
@@ -569,6 +578,158 @@ std::string Translator::translate_op31(Insn i, uint32_t addr) {
     case 854: return "ppu::sync();";                                             // eieio
     case 54: case 86: case 246: case 278: case 982: return "/* cache hint */";  // dcbst dcbf dcbtst dcbt icbi
     case 1014: return std::format("ppu::dcbz({});", x_ea);                       // dcbz
+    }
+    return "";
+}
+
+std::string V(unsigned n) { return std::format("ctx.v[{}]", n); }
+
+// VMX loads and stores (opcode 31, X-form). The address is (ra|0) + rb.
+std::string Translator::translate_vmx_memory(Insn i) {
+    unsigned vd = i.rd();
+    std::string ea = std::format("{} + {}", RA0(i.ra()), R(i.rb()));
+    auto load = [&](const char* fn) { return std::format("{} = ppu::{}({});", V(vd), fn, ea); };
+    auto store = [&](const char* fn) { return std::format("ppu::{}({}, {});", fn, ea, V(vd)); };
+    switch (i.xo10()) {
+    case 6: return load("lvsl");
+    case 38: return load("lvsr");
+    case 7: case 39: case 71: return load("lve");  // lvebx lvehx lvewx
+    case 103: case 359: return load("lvx");        // lvx lvxl
+    case 231: case 487: return store("stvx");      // stvx stvxl
+    case 135: return store("stvebx");
+    case 167: return store("stvehx");
+    case 199: return store("stvewx");
+    case 519: case 775: return load("lvlx");       // lvlx lvlxl
+    case 551: case 807: return load("lvrx");       // lvrx lvrxl
+    case 647: case 903: return store("stvlx");     // stvlx stvlxl
+    case 679: case 935: return store("stvrx");     // stvrx stvrxl
+    }
+    return "";
+}
+
+// VMX arithmetic, logic and permutes (opcode 4).
+std::string Translator::translate_vmx(Insn i) {
+    unsigned vd = i.rd(), va = i.ra(), vb = i.rb(), vc = i.mb();
+
+    // VA-form: four operands, 6-bit extended opcode 32-47.
+    if ((i.raw & 0x3f) >= 32) {
+        switch (i.raw & 0x3f) {
+        case 42: return std::format("{} = ppu::vsel({}, {}, {});", V(vd), V(va), V(vb), V(vc));
+        case 43: return std::format("{} = ppu::vperm({}, {}, {});", V(vd), V(va), V(vb), V(vc));
+        case 44: return std::format("{} = ppu::vsldoi({}, {}, {});", V(vd), V(va), V(vb), (i.raw >> 6) & 15);
+        case 46: return std::format("{} = ppu::vmaddfp({}, {}, {});", V(vd), V(va), V(vb), V(vc));
+        case 47: return std::format("{} = ppu::vnmsubfp({}, {}, {});", V(vd), V(va), V(vb), V(vc));
+        }
+        return "";
+    }
+
+    // VC-form compares: 10-bit extended opcode, record bit at 0x400.
+    if ((i.raw & 0x3f) == 6) {
+        static const std::map<unsigned, const char*> compares = {
+            {6, "vcmpequb"}, {70, "vcmpequh"}, {134, "vcmpequw"}, {198, "vcmpeqfp"}, {454, "vcmpgefp"},
+            {518, "vcmpgtub"}, {582, "vcmpgtuh"}, {646, "vcmpgtuw"}, {710, "vcmpgtfp"}, {774, "vcmpgtsb"},
+            {838, "vcmpgtsh"}, {902, "vcmpgtsw"}, {966, "vcmpbfp"}};
+        auto it = compares.find(i.raw & 0x3ff);
+        if (it == compares.end()) return "";
+        std::string s = std::format("{} = ppu::{}({}, {});", V(vd), it->second, V(va), V(vb));
+        if (i.raw & 0x400) s += std::format(" ppu::{}(ctx, {});", (i.raw & 0x3ff) == 966 ? "vcmpbfp_record" : "vcmp_record", V(vd));
+        return s;
+    }
+
+    // VX-form: 11-bit extended opcode.
+    static const std::map<unsigned, const char*> binary = {
+        {0, "vaddubm"}, {64, "vadduhm"}, {128, "vadduwm"}, {1024, "vsububm"}, {1088, "vsubuhm"}, {1152, "vsubuwm"},
+        {10, "vaddfp"}, {74, "vsubfp"}, {1034, "vmaxfp"}, {1098, "vminfp"}, {1028, "vand"}, {1092, "vandc"},
+        {1156, "vor"}, {1220, "vxor"}, {1284, "vnor"}, {260, "vslb"}, {324, "vslh"}, {388, "vslw"}, {516, "vsrb"},
+        {580, "vsrh"}, {644, "vsrw"}, {772, "vsrab"}, {836, "vsrah"}, {900, "vsraw"}, {132, "vrlw"}, {452, "vsl"},
+        {708, "vsr"}, {1036, "vslo"}, {1100, "vsro"}, {14, "vpkuhum"}, {78, "vpkuwum"}, {386, "vmaxsw"},
+        {898, "vminsw"}, {130, "vmaxuw"}, {642, "vminuw"}};
+    static const std::map<unsigned, const char*> binary_ctx = {{896, "vaddsws"}, {1920, "vsubsws"}, {1928, "vsumsws"}};
+    static const std::map<unsigned, const char*> unary = {
+        {266, "vrefp"}, {330, "vrsqrtefp"}, {394, "vexptefp"}, {458, "vlogefp"},
+        {522, "vrfin"}, {586, "vrfiz"}, {650, "vrfip"}, {714, "vrfim"}};
+    unsigned xo = i.raw & 0x7ff;
+    if (auto it = binary.find(xo); it != binary.end())
+        return std::format("{} = ppu::{}({}, {});", V(vd), it->second, V(va), V(vb));
+    if (auto it = binary_ctx.find(xo); it != binary_ctx.end())
+        return std::format("{} = ppu::{}(ctx, {}, {});", V(vd), it->second, V(va), V(vb));
+    if (auto it = unary.find(xo); it != unary.end())
+        return std::format("{} = ppu::{}({});", V(vd), it->second, V(vb));
+    int simm5 = int32_t(va << 27) >> 27;
+    switch (xo) {
+    case 778: return std::format("{} = ppu::vcfux({}, {});", V(vd), V(vb), va);
+    case 842: return std::format("{} = ppu::vcfsx({}, {});", V(vd), V(vb), va);
+    case 906: return std::format("{} = ppu::vctuxs(ctx, {}, {});", V(vd), V(vb), va);
+    case 970: return std::format("{} = ppu::vctsxs(ctx, {}, {});", V(vd), V(vb), va);
+    case 524: return std::format("{} = ppu::vspltb({}, {});", V(vd), V(vb), va);
+    case 588: return std::format("{} = ppu::vsplth({}, {});", V(vd), V(vb), va);
+    case 652: return std::format("{} = ppu::vspltw({}, {});", V(vd), V(vb), va);
+    case 780: return std::format("{} = ppu::vspltisb({});", V(vd), simm5);
+    case 844: return std::format("{} = ppu::vspltish({});", V(vd), simm5);
+    case 908: return std::format("{} = ppu::vspltisw({});", V(vd), simm5);
+    case 12: return std::format("{} = ppu::vmrg({}, {}, 1, false);", V(vd), V(va), V(vb));   // vmrghb
+    case 76: return std::format("{} = ppu::vmrg({}, {}, 2, false);", V(vd), V(va), V(vb));   // vmrghh
+    case 140: return std::format("{} = ppu::vmrg({}, {}, 4, false);", V(vd), V(va), V(vb));  // vmrghw
+    case 268: return std::format("{} = ppu::vmrg({}, {}, 1, true);", V(vd), V(va), V(vb));   // vmrglb
+    case 332: return std::format("{} = ppu::vmrg({}, {}, 2, true);", V(vd), V(va), V(vb));   // vmrglh
+    case 396: return std::format("{} = ppu::vmrg({}, {}, 4, true);", V(vd), V(va), V(vb));   // vmrglw
+    case 526: return std::format("{} = ppu::vupksb({}, false);", V(vd), V(vb));  // vupkhsb
+    case 654: return std::format("{} = ppu::vupksb({}, true);", V(vd), V(vb));   // vupklsb
+    case 590: return std::format("{} = ppu::vupksh({}, false);", V(vd), V(vb));  // vupkhsh
+    case 718: return std::format("{} = ppu::vupksh({}, true);", V(vd), V(vb));   // vupklsh
+    case 1540: return std::format("{} = ppu::mfvscr(ctx);", V(vd));
+    case 1604: return std::format("ppu::mtvscr(ctx, {});", V(vb));
+    }
+    return "";
+}
+
+// FPU (opcode 59: single precision, opcode 63: double precision and control).
+std::string Translator::translate_fpu(Insn i) {
+    unsigned d = i.rd(), a = i.ra(), b = i.rb(), c = i.mb();
+    bool single = i.opcd() == 59;
+    std::string rec = i.rc() ? " ppu::fp_record(ctx);" : "";
+    auto arith = [&](const std::string& expr) {
+        return std::format("{} = {};{}", F(d), single ? "ppu::to_single(" + expr + ")" : expr, rec);
+    };
+
+    // A-form arithmetic: 5-bit extended opcode.
+    switch ((i.raw >> 1) & 31) {
+    case 18: return arith(std::format("{} / {}", F(a), F(b)));                          // fdiv(s)
+    case 20: return arith(std::format("{} - {}", F(a), F(b)));                          // fsub(s)
+    case 21: return arith(std::format("{} + {}", F(a), F(b)));                          // fadd(s)
+    case 22: return arith(std::format("std::sqrt({})", F(b)));                          // fsqrt(s)
+    case 25: return arith(std::format("{} * {}", F(a), F(c)));                          // fmul(s)
+    case 28: return arith(std::format("std::fma({}, {}, -{})", F(a), F(c), F(b)));      // fmsub(s)
+    case 29: return arith(std::format("std::fma({}, {}, {})", F(a), F(c), F(b)));       // fmadd(s)
+    case 30: return arith(std::format("-std::fma({}, {}, -{})", F(a), F(c), F(b)));     // fnmsub(s)
+    case 31: return arith(std::format("-std::fma({}, {}, {})", F(a), F(c), F(b)));      // fnmadd(s)
+    case 24: return single ? arith(std::format("1.0 / {}", F(b))) : "";                 // fres
+    case 26: return arith(std::format("1.0 / std::sqrt({})", F(b)));                    // frsqrte
+    case 23:                                                                            // fsel
+        return single ? "" : std::format("{} = ppu::fsel({}, {}, {});{}", F(d), F(a), F(b), F(c), rec);
+    }
+    if (single) return "";
+
+    // X-form: 10-bit extended opcode.
+    auto move = [&](const std::string& expr) { return std::format("{} = {};{}", F(d), expr, rec); };
+    switch (i.xo10()) {
+    case 0: case 32: return std::format("ppu::fcmp(ctx, {}, {}, {});", i.crf_d(), F(a), F(b));  // fcmpu fcmpo
+    case 12: return move(std::format("ppu::to_single({})", F(b)));        // frsp
+    case 14: return move(std::format("ppu::fctiw({}, false)", F(b)));     // fctiw
+    case 15: return move(std::format("ppu::fctiw({}, true)", F(b)));      // fctiwz
+    case 814: return move(std::format("ppu::fctid({}, false)", F(b)));    // fctid
+    case 815: return move(std::format("ppu::fctid({}, true)", F(b)));     // fctidz
+    case 846: return move(std::format("ppu::fcfid({})", F(b)));           // fcfid
+    case 40: return move(std::format("-{}", F(b)));                       // fneg
+    case 72: return move(F(b));                                           // fmr
+    case 136: return move(std::format("-std::fabs({})", F(b)));           // fnabs
+    case 264: return move(std::format("std::fabs({})", F(b)));            // fabs
+    case 583: return move("ppu::mffs(ctx)");                              // mffs
+    case 711: return std::format("ppu::mtfsf(ctx, {}, {});{}", (i.raw >> 17) & 0xff, F(b), rec);      // mtfsf
+    case 134: return std::format("ppu::mtfsfi(ctx, {}, {});{}", i.crf_d(), (i.raw >> 12) & 0xf, rec);  // mtfsfi
+    case 38: return std::format("ppu::mtfsb(ctx, {}, true);{}", d, rec);   // mtfsb1
+    case 70: return std::format("ppu::mtfsb(ctx, {}, false);{}", d, rec);  // mtfsb0
+    case 64: return std::format("ppu::mcrfs(ctx, {}, {});", i.crf_d(), i.crf_s());  // mcrfs
     }
     return "";
 }
