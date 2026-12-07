@@ -1,0 +1,214 @@
+# Builds and tests the tools on a Windows runner and publishes the SAME release on:
+#   - GitHub   (the mirror of the Forgejo repository)
+#   - Forgejo  (https://git.joustech.space/Jous/simpsons-recomp)
+# It runs when a vX.Y tag arrives (the Forgejo push mirror pushes it to GitHub), or by hand for an existing tag.
+# It never deletes or overwrites releases or attachments: if the release exists, only missing files are added.
+#
+# What a release contains: the tools (ppu-recomp, rsx_shader_tool) and the source of that version. Never the game
+# or anything derived from it: simpsons.exe holds the recompiled game code, so every user builds their own from
+# their own copy (launcher.cmd -> First-time setup). Nothing here can see game files: they never leave the user's PC.
+#
+# Secret of the GitHub repository (Settings -> Secrets and variables -> Actions):
+#   FORGEJO_TOKEN   Forgejo token with write:repository (without it, the release is published on GitHub only)
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (for example v0.1)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  FORGEJO_API: https://git.joustech.space/api/v1/repos/Jous/simpsons-recomp
+  FORGEJO_WEB: https://git.joustech.space/Jous/simpsons-recomp
+  VULKAN_SDK_VERSION: 1.4.363.1
+  VULKAN_SDK_SHA256: c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Checkout (full history, for the changelog)
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Version from the tag
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          case "$VERSION" in
+            [0-9]*.[0-9]*) ;;
+            *) echo "::error::Tag '$TAG' is not vX.Y or vX.Y.Z"; exit 1 ;;
+          esac
+          PRERELEASE=false
+          case "$VERSION" in *-*) PRERELEASE=true ;; esac
+          {
+            echo "VERSION=$VERSION"
+            echo "PRERELEASE=$PRERELEASE"
+            echo "TOOLS_ZIP=simpsons-recomp-$TAG-windows-x64-tools.zip"
+            echo "SOURCE_ZIP=simpsons-recomp-$TAG-source.zip"
+          } >> "$GITHUB_ENV"
+          echo "Version $VERSION (prerelease=$PRERELEASE)"
+
+      - name: Install Ninja
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja --no-progress -y }
+          ninja --version
+
+      - name: Install the Vulkan SDK (headers, loader, shaderc)
+        shell: pwsh
+        run: |
+          $v = $env:VULKAN_SDK_VERSION
+          $exe = Join-Path $env:RUNNER_TEMP "vulkansdk-$v.exe"
+          Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe" -OutFile $exe
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $env:VULKAN_SDK_SHA256) {
+            throw "Unexpected SHA-256 for the Vulkan SDK installer"
+          }
+          $root = "C:\VulkanSDK\$v"
+          $p = Start-Process -FilePath $exe -ArgumentList "--root `"$root`" --accept-licenses --default-answer --confirm-command install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
+          if (-not (Test-Path "$root\Lib\shaderc_combined.lib")) { throw "shaderc_combined.lib missing from the SDK" }
+          "VULKAN_SDK=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$root\Bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build and run the tests (tools only, no game)
+        shell: pwsh
+        run: .\scripts\build.ps1 -Config Release -Tests
+
+      - name: Python tool tests
+        shell: pwsh
+        run: python -m unittest discover tests -v
+
+      - name: Package
+        shell: bash
+        run: |
+          set -e
+          DIR="simpsons-recomp-$TAG-windows-x64-tools"
+          mkdir -p "$DIR"
+          cp build/Release/recompiler/ppu-recomp.exe build/Release/rsx_shader_tool.exe "$DIR/"
+          cp LICENSE README.md CHANGELOG.md "$DIR/"
+          cat > "$DIR/README-RELEASE.txt" <<EOF
+          simpsons-recomp $TAG - tools for Windows x64
+
+          ppu-recomp.exe       recompiles your decrypted EBOOT.elf to C++ (ppu-recomp <EBOOT.elf> <out dir>)
+          rsx_shader_tool.exe  decompiles RSX programs saved by simpsons --rsx-survey
+
+          The game itself is not included and never will be: build it from your own copy with the source
+          ($SOURCE_ZIP or a git clone) and launcher.cmd -> First-time setup. See README.md.
+          The tools need the Microsoft Visual C++ 2015-2022 x64 redistributable.
+          EOF
+          7z a -tzip "$TOOLS_ZIP" "$DIR" > /dev/null
+          git archive --format=zip --prefix="simpsons-recomp-$TAG/" -o "$SOURCE_ZIP" "$TAG"
+          # Nothing derived from the game may ever be in a release.
+          if 7z l "$TOOLS_ZIP" "$SOURCE_ZIP" | grep -iE '(^|[ /])(generated|game|data)/|\.elf$|EBOOT|simpsons\.exe'; then
+            echo "::error::A package contains game-derived files"; exit 1
+          fi
+          sha256sum "$TOOLS_ZIP" "$SOURCE_ZIP" | tee SHA256SUMS.txt
+
+      - name: Release notes
+        shell: bash
+        run: |
+          {
+            # 1) This version's section of CHANGELOG.md
+            awk -v v="$VERSION" '
+              index($0, "## [" v "]") == 1 { found=1; next }
+              found && index($0, "## [") == 1 { exit }
+              found { print }
+            ' CHANGELOG.md
+            echo
+            # 2) Commits since the previous tag
+            PREV=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+            if [ -n "$PREV" ]; then
+              echo "### Commits since $PREV"
+              git log --no-merges --pretty='- %s (%h)' "$PREV..$TAG"
+              echo
+              echo "**Compare:** $FORGEJO_WEB/compare/$PREV...$TAG"
+            else
+              echo "### Commits"
+              git log --no-merges --pretty='- %s (%h)' "$TAG" | head -n 50
+            fi
+            echo
+            echo "---"
+            echo "The game is not included: build it from your own copy (README, launcher.cmd -> First-time setup)."
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish on GitHub (never deletes)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Release $TAG already exists on GitHub: only missing attachments are added."
+          else
+            PRE=(); [ "$PRERELEASE" = "true" ] && PRE=(--prerelease)
+            gh release create "$TAG" --verify-tag --title "simpsons-recomp $TAG" --notes-file release-notes.md "${PRE[@]}"
+          fi
+          EXISTING=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for f in "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
+            if echo "$EXISTING" | grep -qxF "$f"; then echo "$f is already attached: not overwritten."; continue; fi
+            gh release upload "$TAG" "$f"
+            echo "Attached $f"
+          done
+
+      - name: Publish on Forgejo (never deletes)
+        shell: bash
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          if [ -z "$FORGEJO_TOKEN" ]; then
+            echo "::warning::No FORGEJO_TOKEN secret: not published on Forgejo."
+            exit 0
+          fi
+          AUTH="Authorization: token $FORGEJO_TOKEN"
+          ID=$(curl -fsS -H "$AUTH" "$FORGEJO_API/releases/tags/$TAG" 2>/dev/null | jq -r '.id // empty' || true)
+          if [ -z "$ID" ]; then
+            BODY=$(jq -n --arg tag "$TAG" --arg name "simpsons-recomp $TAG" --rawfile body release-notes.md \
+                     --argjson pre "$PRERELEASE" \
+                     '{tag_name:$tag, name:$name, body:$body, draft:false, prerelease:$pre}')
+            ID=$(curl -fsS -X POST -H "$AUTH" -H "Content-Type: application/json" -d "$BODY" "$FORGEJO_API/releases" | jq -r '.id')
+            echo "Release created on Forgejo: $ID"
+          else
+            echo "Release $TAG already exists on Forgejo ($ID): only missing attachments are added."
+          fi
+          [ -n "$ID" ] && [ "$ID" != "null" ] || { echo "::error::Could not create the release on Forgejo"; exit 1; }
+
+          EXISTING=$(curl -fsS -H "$AUTH" "$FORGEJO_API/releases/$ID/assets" | jq -r '.[].name')
+          for f in "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
+            if echo "$EXISTING" | grep -qxF "$f"; then echo "$f is already attached: not overwritten."; continue; fi
+            curl -fsS -X POST -H "$AUTH" -F "attachment=@$f" "$FORGEJO_API/releases/$ID/assets?name=$f" > /dev/null
+            echo "Attached $f"
+          done
+          echo "Forgejo: $FORGEJO_WEB/releases/tag/$TAG"
+
+      - name: Keep the packages as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simpsons-recomp-${{ env.TAG }}
+          path: |
+            ${{ env.TOOLS_ZIP }}
+            ${{ env.SOURCE_ZIP }}
+            SHA256SUMS.txt

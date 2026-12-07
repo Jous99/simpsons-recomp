@@ -203,6 +203,7 @@ void log(const char* fmt, ...) {
     va_end(ap);
 }
 void set_host_thread_name(const std::string&) {}
+void profile_set_guest_pc(const uint32_t*) {}
 uint32_t event_queue_send(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t) { return CELL_ESRCH; }
 uint32_t event_queue_receive(uint32_t, QueueEvent&, const std::atomic<bool>*, bool) { return CELL_ESRCH; }
 uint32_t event_flag_set(uint32_t, uint64_t) { return CELL_ESRCH; }

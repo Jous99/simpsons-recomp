@@ -98,6 +98,13 @@ when PowerShell scripts are disabled on the system. The system policy is not cha
 `report.txt` lists the functions found, how many instructions are translated and, by kind, what is not
 translated yet. The generated code is about 210 MB of C++ and compiles in about a minute on 16 threads.
 
+## Releases
+
+Each `vX.Y` tag is built and tested on a Windows runner and published on Forgejo and on the GitHub mirror
+(`.github/workflows/release.yml`; notes from [CHANGELOG.md](CHANGELOG.md)). A release has the tools
+(`ppu-recomp`, `rsx_shader_tool`) and the source of that version. It never has the game: `simpsons.exe` contains the
+recompiled game code, so you build it from your own copy with `launcher.cmd` -> First-time setup.
+
 ## Getting the source
 
 ```
