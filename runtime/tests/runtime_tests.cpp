@@ -1,4 +1,4 @@
-// Tests for runtime pieces that do not need the game: PARAM.SFO files.
+// Tests for runtime pieces that do not need the game: PARAM.SFO files, and the SPU (spu_tests.cpp).
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -65,6 +65,8 @@ void test_psf_rejects_garbage() {
 
 }  // namespace
 
+int run_spu_tests();
+
 // Optional: real PARAM.SFO files (for example RPCS3 saves) given on the command line must be written back
 // byte for byte.
 void test_real_files(int argc, char** argv) {
@@ -82,6 +84,7 @@ int main(int argc, char** argv) {
     test_psf_round_trip();
     test_psf_rejects_garbage();
     test_real_files(argc, argv);
+    failures += run_spu_tests();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

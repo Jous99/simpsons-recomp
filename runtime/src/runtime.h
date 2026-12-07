@@ -1,6 +1,7 @@
 // Shared declarations of the runtime that hosts the recompiled game.
 #pragma once
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <filesystem>
@@ -77,6 +78,8 @@ bool join_thread(uint64_t id, uint64_t& exit_value);
 [[noreturn]] void exit_thread(uint64_t value);
 uint64_t current_thread_id();
 const char* current_thread_name();
+// Names the calling host thread in the log when it is not a PPU thread (SPU threads, system services).
+void set_host_thread_name(const std::string& name);
 // Allocates and initialises a TLS block for a new thread; returns the value for r13.
 uint64_t setup_tls();
 
@@ -94,6 +97,19 @@ void hle_init();
 void hle_dispatch(ppu::Context& ctx, uint32_t nid);
 // Sends an event to the event queue created with `key` (used by system services such as cellAudio).
 bool event_queue_send_by_key(uint64_t key, uint64_t source, uint64_t d1, uint64_t d2, uint64_t d3);
+// Kernel event queues and event flags, for the SPU threads.
+struct QueueEvent {
+    uint64_t source, data1, data2, data3;
+};
+uint32_t event_queue_send(uint32_t queue, uint64_t source, uint64_t d1, uint64_t d2, uint64_t d3);
+// Takes the oldest event. Returns CELL_OK, CELL_ESRCH (no such queue), CELL_EBUSY (empty and `wait` is false)
+// or CELL_ECANCELED (`stop` became true while waiting).
+uint32_t event_queue_receive(uint32_t queue, QueueEvent& e, const std::atomic<bool>* stop, bool wait);
+uint32_t event_flag_set(uint32_t id, uint64_t bits);
+// SPU thread group system calls (lv2_spu.cpp); false if `n` is not one of them.
+bool spu_syscall(ppu::Context& ctx, uint64_t n);
+// Prints where every running SPU thread is (part of dump_threads).
+void dump_spu_threads();
 // Input: when above 0, the pad presses START and cross in turns every so many seconds (unattended test runs).
 extern int g_autopress_seconds;
 // Runs the host function registered at guest code address `addr`, if there is one.
@@ -135,5 +151,9 @@ constexpr uint32_t CELL_ETIMEDOUT = 0x8001000B;
 constexpr uint32_t CELL_EEXIST = 0x80010014;
 constexpr uint32_t CELL_EBADF = 0x8001002A;
 constexpr uint32_t CELL_EIO = 0x8001002B;
+constexpr uint32_t CELL_ENOTCONN = 0x80010016;
+constexpr uint32_t CELL_ECANCELED = 0x80010013;
+constexpr uint32_t CELL_ENOEXEC = 0x80010007;
+constexpr uint32_t CELL_ESTAT = 0x8001000F;
 
 }  // namespace rt

@@ -17,9 +17,17 @@ target_include_directories(ppu_runtime_headers INTERFACE runtime/include)
 add_subdirectory(recompiler)
 
 # Runtime pieces that can be tested without the game.
-add_executable(runtime_tests runtime/tests/runtime_tests.cpp runtime/src/psf.cpp)
+add_executable(runtime_tests
+    runtime/tests/runtime_tests.cpp
+    runtime/tests/spu_tests.cpp
+    runtime/src/psf.cpp
+    runtime/src/spu_thread.cpp
+    runtime/src/spu_interpreter.cpp
+)
 target_include_directories(runtime_tests PRIVATE runtime/src)
-target_compile_options(runtime_tests PRIVATE -Wall -Wextra)
+target_link_libraries(runtime_tests PRIVATE ppu_runtime_headers)
+target_compile_options(runtime_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_compile_definitions(runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 add_test(NAME runtime_tests COMMAND runtime_tests)
 
 if(SIMPSONS_GENERATED_DIR)
@@ -50,6 +58,9 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/hle_cell_game.cpp
         runtime/src/hle_cell_save_data.cpp
         runtime/src/psf.cpp
+        runtime/src/lv2_spu.cpp
+        runtime/src/spu_thread.cpp
+        runtime/src/spu_interpreter.cpp
     )
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)

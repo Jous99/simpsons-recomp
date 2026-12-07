@@ -39,6 +39,7 @@ std::condition_variable g_threads_cv;
 std::map<uint64_t, std::shared_ptr<Thread>> g_threads;
 std::atomic<uint64_t> g_next_id{0x01000000};
 thread_local Thread* t_current = nullptr;
+thread_local std::string t_host_name;  // name of a host thread that is not a PPU thread (SPU threads, services)
 
 std::mutex g_log_lock;
 std::mutex g_sym_lock;
@@ -57,6 +58,7 @@ DWORD WINAPI thread_main(void* param) {
     } catch (const ThreadExit& e) {
         th->exit_value = e.value;
     }
+    log("thread ends (exit value 0x%llx)", static_cast<unsigned long long>(th->exit_value));
     {
         std::lock_guard lock(g_threads_lock);
         th->done = true;
@@ -258,7 +260,12 @@ bool join_thread(uint64_t id, uint64_t& exit_value) {
 void exit_thread(uint64_t value) { throw ThreadExit{value}; }
 
 uint64_t current_thread_id() { return t_current ? t_current->id : 0; }
-const char* current_thread_name() { return t_current ? t_current->name.c_str() : "host"; }
+const char* current_thread_name() {
+    if (t_current) return t_current->name.c_str();
+    return t_host_name.empty() ? "host" : t_host_name.c_str();
+}
+
+void set_host_thread_name(const std::string& name) { t_host_name = name; }
 
 uint64_t setup_tls() {
     if (!g_program.tls_memsz) return 0;
@@ -310,16 +317,24 @@ void dump_threads() {
     }
     std::fprintf(stderr, "--- %zu running guest threads ---\n", threads.size());
     for (auto& th : threads) {
-        if (SuspendThread(th->handle) == static_cast<DWORD>(-1)) continue;
+        if (SuspendThread(th->handle) == static_cast<DWORD>(-1)) {
+            std::fprintf(stderr, "thread %s (0x%llx): cannot suspend it (error %lu)\n", th->name.c_str(),
+                         static_cast<unsigned long long>(th->id), GetLastError());
+            continue;
+        }
         CONTEXT c{};
         c.ContextFlags = CONTEXT_FULL;
         if (GetThreadContext(th->handle, &c)) {
             std::fprintf(stderr, "thread %s (0x%llx), guest lr 0x%08llx:\n", th->name.c_str(),
                          static_cast<unsigned long long>(th->id), static_cast<unsigned long long>(th->ctx->lr));
             print_backtrace(&c, th->handle);
+        } else {
+            std::fprintf(stderr, "thread %s (0x%llx): no context (error %lu)\n", th->name.c_str(),
+                         static_cast<unsigned long long>(th->id), GetLastError());
         }
         ResumeThread(th->handle);
     }
+    dump_spu_threads();
     print_call_stats();
 }
 

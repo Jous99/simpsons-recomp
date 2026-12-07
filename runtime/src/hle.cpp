@@ -128,6 +128,7 @@ void hle_init() {
     register_cell_pad();
     register_cell_game();
     register_cell_save_data();
+    register_spu();
     log("%zu system functions implemented", g_functions.size());
 }
 

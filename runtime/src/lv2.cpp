@@ -4,6 +4,7 @@
 // share one lock; each object has its own condition variable for waiters.
 #include <windows.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -137,12 +138,49 @@ bool event_queue_send_by_key(uint64_t key, uint64_t source, uint64_t d1, uint64_
     return false;
 }
 
+uint32_t event_queue_send(uint32_t queue, uint64_t source, uint64_t d1, uint64_t d2, uint64_t d3) {
+    std::lock_guard lock(g_sync);
+    auto q = get_object<EventQueue>(queue);
+    if (!q) return CELL_ESRCH;
+    q->events.push_back({source, d1, d2, d3});
+    q->cv.notify_one();
+    return CELL_OK;
+}
+
+uint32_t event_queue_receive(uint32_t queue, QueueEvent& e, const std::atomic<bool>* stop, bool wait) {
+    std::unique_lock lock(g_sync);
+    auto q = get_object<EventQueue>(queue);
+    if (!q) return CELL_ESRCH;
+    while (q->events.empty()) {
+        if (!wait) return CELL_EBUSY;
+        if (stop && stop->load()) return CELL_ECANCELED;
+        // Wake up now and then to see `stop`, or the queue being destroyed.
+        q->cv.wait_for(lock, std::chrono::milliseconds(20));
+        if (!get_object<EventQueue>(queue)) return CELL_ESRCH;
+    }
+    Event ev = q->events.front();
+    q->events.pop_front();
+    e = {ev.source, ev.data1, ev.data2, ev.data3};
+    return CELL_OK;
+}
+
+uint32_t event_flag_set(uint32_t id, uint64_t bits) {
+    std::lock_guard lock(g_sync);
+    auto f = get_object<EventFlag>(id);
+    if (!f) return CELL_ESRCH;
+    f->pattern |= bits;
+    f->cv.notify_all();
+    return CELL_OK;
+}
+
 void lv2_syscall(ppu::Context& ctx) {
     uint64_t n = ctx.r[11];
     uint32_t& r3 = *reinterpret_cast<uint32_t*>(&ctx.r[3]);  // low word; the high word is cleared below
     auto result = [&](uint32_t v) { ctx.r[3] = v; };
     (void)r3;
     count_syscall(n);
+
+    if (n >= 150 && n < 260 && spu_syscall(ctx, n)) return;
 
     switch (n) {
     // --- Process ---
@@ -511,9 +549,6 @@ void lv2_syscall(ppu::Context& ctx) {
         result(CELL_OK);
         return;
     }
-
-    // --- SPU (milestone 5): accepted but not run yet ---
-    case 169: result(CELL_OK); return;  // sys_spu_initialize
     }
     unknown(ctx, n);
 }

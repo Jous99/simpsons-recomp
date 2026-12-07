@@ -273,8 +273,15 @@ void cellGcmSetFlip(ppu::Context& ctx) {  // (CellGcmContextData*, buffer id)
     auto now = clock::now();
     if (g_gcm.next_frame > now) std::this_thread::sleep_until(g_gcm.next_frame);
     g_gcm.next_frame = std::max(g_gcm.next_frame, now) + kFrame;
-    if (++g_gcm.flips <= 3 || g_gcm.flips % 600 == 0)
-        log("flip %llu (buffer %u)", static_cast<unsigned long long>(g_gcm.flips), arg32(ctx, 1));
+    if (++g_gcm.flips <= 3 || g_gcm.flips % 600 == 0) {
+        static clock::time_point last_report = now;
+        static uint64_t last_flips = 0;
+        double seconds = std::chrono::duration<double>(now - last_report).count();
+        log("flip %llu (buffer %u), %.1f flips/s", static_cast<unsigned long long>(g_gcm.flips), arg32(ctx, 1),
+            seconds > 0 ? static_cast<double>(g_gcm.flips - last_flips) / seconds : 0.0);
+        last_report = now;
+        last_flips = g_gcm.flips;
+    }
     g_gcm.flip_status = 0;  // CELL_GCM_DISPLAY_FLIP_STATUS_DONE
     ctx.r[3] = CELL_OK;
 }

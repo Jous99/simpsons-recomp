@@ -96,7 +96,7 @@ EBOOT.ELF ──► ppu-recomp ──► generated/*.cpp ──┐
 | `tools/` | Python research tools: `ps3_elf_inspect.py` (done), later a function-boundary analyser |
 | `recompiler/` | `ppu-recomp`: ELF loader, function discovery (`.opd`, call targets, jump tables), PPC64 + VMX → C++ emitter. Host tool, built for Windows |
 | `runtime/core/` | Guest memory, PPU context (`r0–r31`, `f0–f31`, `v0–v31`, CR, LR, CTR, XER, FPSCR, VSCR), threads, syscalls (`sys_*` LV2) |
-| `runtime/spu/` | SPU interpreter, channels, MFC DMA, then SPU recompiler |
+| `runtime/src/spu_*`, `lv2_spu.cpp` | SPU interpreter, channels, MFC DMA (done), then SPU recompiler |
 | `runtime/hle/` | One file per imported library, functions registered by NID |
 | `runtime/rsx/` | GCM command parser, RSX state, shader translation, Vulkan backend |
 | `android/` | Gradle project, `NativeActivity` or `GameActivity`, input, audio (AAudio), file access to the user's dump |
@@ -117,7 +117,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    front end loop at 60 frames per second without graphics (section 6).*
 4. **VMX and FPU** coverage, checked against an interpreter on the same inputs. *Translation done (100% of the
    game's instructions, section 5); the check against an interpreter or real hardware is still to do.*
-5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses.
+5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses. *Interpreter, MFC and the LV2 SPU
+   thread group calls done (section 6); the intro movie decodes on the SPUs.*
 6. **RSX.** Command parser and Vulkan backend on Windows until the first frame.
 7. **Android.** Same runtime built with the NDK; first frame on the Thor.
 8. **Performance**: SPU recompilation, shader cache, frame pacing.
@@ -211,7 +212,7 @@ negative offsets, now recognised.
 ## 6. Runtime (milestone 3)
 
 `runtime/src/` builds, with the generated code, into `simpsons.exe <game folder>`. One host process, one host
-thread per PPU thread.
+thread per PPU thread and per SPU thread.
 
 | File | What it does |
 |---|---|
@@ -229,6 +230,9 @@ thread per PPU thread.
 | `hle_cell_save_data.cpp` | Save games: list, fixed and auto save/load with the game's list, fixed, stat and file callbacks. Saves go to `data/dev_hdd0/home/00000001/savedata/<folder>/`, written to a working folder and then swapped in. No dialogs yet: the focused save (or the new one the game offers) is chosen and confirmations are answered yes; the delete dialog is cancelled |
 | `psf.cpp` | PARAM.SFO files in the PS3 format. Values read from a file are written back byte for byte, so RPCS3 saves can be copied in and out; checked on 15 RPCS3 saves (`runtime_tests <files>`) |
 | `hle_misc.cpp` | Video mode (720p), system settings, clock, `cellSync` mutex, "offline" answers for the network and NP |
+| `lv2_spu.cpp` | SPU thread groups: create, initialize threads from an image, start, join, terminate; event ports (`connect_event`, `bind_queue`), signals, mailboxes, local store access; `sys_spu_image_import` builds the segment list from the SPU ELF in memory |
+| `spu_interpreter.cpp` | The SPU instruction set, decoded by the top 11 bits like RPCS3. Registers are kept byte-reversed (RPCS3's layout), the local store big-endian. Single precision follows the host with denormals flushed; reciprocal estimates use the SPU's tables |
+| `spu_thread.cpp` | Channels (events, signals, mailboxes, decrementer, tag status), the MFC and the LV2 stop codes. DMA (single and list, with stall-and-notify) happens when the command is written. `getllar`/`putllc` compare the 128-byte line and write it 8 bytes at a time with compare-and-swap, so they work against the PPU's `lwarx`/`stwcx.`. Mailbox writes that encode system calls (send event, event flag bit) go to the kernel objects in `lv2.cpp` |
 
 Host functions that the guest calls through a function descriptor (callbacks the system gives the game) get
 code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
@@ -238,7 +242,10 @@ code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
 - A fault prints the guest registers and the host call stack. The generated code is compiled with line tables,
   so each frame names the guest instruction (`sub_006322B0+0x696 (guest 0x0063241c)`).
 - `--dump-after <seconds>` prints every thread's call stack and how many times each system call and library
-  function has been called. Useful to find what a stalled game waits for.
+  function has been called; `--dump-every <seconds>` repeats it. SPU threads show their program counter, the
+  channel they wait on, how many instructions they ran and their lock-line atomics. Useful to find what a stalled
+  game waits for.
+- The flip log reports flips per second.
 - `--autopress <seconds>` presses START and cross in turns, for runs without anyone at the controls.
 
 ### Where it stands on BLES00142
@@ -254,6 +261,14 @@ end's strings and music stream, and runs its front end loop at 60 flips per seco
 - With save data in place the game looks at its four save slots (`BLES00142-SIMPSONS_SLOT1` to `4`), finds them
   empty and goes on to the intro movie (`movies/en/ealogo.vp6`).
 
-It now waits on its video decoder, which runs on the SPUs. Next: the SPU thread groups (created and started but
-not run: milestone 5) and a window with the RSX output (milestone 6). Writing an actual save has not been
-exercised yet; it needs the game to reach gameplay.
+Then it starts its SPU programs (milestone 5): three thread groups, `VfxCullSPUThreadGroup` (1 thread, program
+at `0xb59d80`) and `SPU_KERNEL_THREADS` (3 threads, then a fourth group of 1, program at `0xb76780`). The SPU
+kernel is EA's own job system: the threads poll a job line with `getllar` or wait on signal notification 2,
+which the PPU writes with `sys_spu_thread_write_snr`. The video decoder hands VP6 frames to the fourth thread:
+`ealogo.vp6` (137 frames at 1280x720) takes about 3 billion SPU instructions, after which `VideoDecodeThread`
+ends normally. The interpreter runs about 150 million SPU instructions per second per thread. The front end
+then runs at 30 flips per second without opening other files; what it shows, and so what it waits for, needs
+the RSX output.
+
+Next: a window with the RSX output (milestone 6). Writing an actual save has not been exercised yet; it needs
+the game to reach gameplay.

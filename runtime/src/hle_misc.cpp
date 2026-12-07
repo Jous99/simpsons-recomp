@@ -129,8 +129,14 @@ void cellSyncMutexTryLock(ppu::Context& ctx) {
 }
 
 void cellSyncMutexUnlock(ppu::Context& ctx) {
+    // Atomic on the whole word: SPU programs update the same word with lock-line atomics.
     uint32_t addr = arg32(ctx, 0);
-    ppu::write16(addr, static_cast<uint16_t>(ppu::read16(addr) + 1));
+    auto* word = reinterpret_cast<uint32_t*>(ppu::host(addr));
+    uint32_t old = __atomic_load_n(word, __ATOMIC_ACQUIRE), updated;
+    do {
+        uint32_t v = __builtin_bswap32(old);
+        updated = __builtin_bswap32((v & 0xFFFFu) | ((v + 0x10000u) & 0xFFFF0000u));
+    } while (!__atomic_compare_exchange_n(word, &old, updated, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     ctx.r[3] = CELL_OK;
 }
 

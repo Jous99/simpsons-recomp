@@ -1,6 +1,7 @@
 // simpsons: runs the recompiled game.
 //
-//   simpsons.exe <game folder> [--elf <EBOOT.elf>] [--data <folder>] [--dump-after <seconds>] [--autopress <seconds>]
+//   simpsons.exe <game folder> [--elf <EBOOT.elf>] [--data <folder>] [--dump-after <seconds>] [--dump-every <seconds>]
+//                [--autopress <seconds>]
 //
 // <game folder> contains PS3_GAME. By default the executable is <game folder>\PS3_GAME\USRDIR\EBOOT.elf and the
 // writable data (saves, caches) goes to .\data.
@@ -24,12 +25,13 @@ int main(int argc, char** argv) {
     fs::path game = argv[1];
     fs::path elf = game / "PS3_GAME" / "USRDIR" / "EBOOT.elf";
     fs::path data = fs::current_path() / "data";
-    int dump_after = 0;
+    int dump_after = 0, dump_every = 0;
     for (int i = 2; i + 1 < argc; i += 2) {
         std::string opt = argv[i];
         if (opt == "--elf") elf = argv[i + 1];
         else if (opt == "--data") data = argv[i + 1];
         else if (opt == "--dump-after") dump_after = std::atoi(argv[i + 1]);
+        else if (opt == "--dump-every") dump_every = std::atoi(argv[i + 1]);
         else if (opt == "--autopress") rt::g_autopress_seconds = std::atoi(argv[i + 1]);
     }
     if (!fs::exists(game / "PS3_GAME")) {
@@ -46,11 +48,15 @@ int main(int argc, char** argv) {
     rt::g_program = rt::load_program(elf);
     rt::hle_init();
     rt::log("%u recompiled functions", ppu::g_function_count);
-    // Diagnostics: where every thread is after a while (to find what the game waits for).
+    // Diagnostics: where every thread is after a while (to find what the game waits for), and then every so often.
     if (dump_after > 0) {
-        std::thread([dump_after] {
+        std::thread([dump_after, dump_every] {
             std::this_thread::sleep_for(std::chrono::seconds(dump_after));
-            rt::dump_threads();
+            for (;;) {
+                rt::dump_threads();
+                if (dump_every <= 0) break;
+                std::this_thread::sleep_for(std::chrono::seconds(dump_every));
+            }
         }).detach();
     }
     rt::run_main_thread();
