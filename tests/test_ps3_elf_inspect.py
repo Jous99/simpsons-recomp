@@ -116,6 +116,24 @@ class InspectTest(unittest.TestCase):
         self.assertEqual([s.name for s in self.report.sections], [".opd", ".shstrtab"])
         self.assertEqual(self.report.opd_entries, 3)
 
+    def test_stack_size_code(self):
+        data = bytearray(build_elf())
+        off = data.find(struct.pack(">I", pi.PROC_PARAM_MAGIC))
+        struct.pack_into(">I", data, off + 16, 0x40)
+        self.assertEqual(pi.inspect("x", bytes(data)).proc_param["primary_stack_size"], 128 << 10)
+
+    def test_opd_without_section_names(self):
+        data = bytearray(build_elf())
+        start = data.find(b"\0.opd\0.shstrtab\0")
+        data[start : start + 16] = b"\0" * 16
+        # Point the entry descriptor into the .opd section, as on a real executable.
+        report = pi.inspect("x", bytes(data))
+        opd = report.sections[0]
+        struct.pack_into(">Q", data, 24, opd.addr + 8)
+        report = pi.inspect("x", bytes(data))
+        self.assertEqual([s.name for s in report.sections], ["", ""])
+        self.assertEqual(report.opd_entries, 3)
+
     def test_spu_images(self):
         (spu,) = self.report.spu_images
         self.assertEqual(spu.entry, 0x80)

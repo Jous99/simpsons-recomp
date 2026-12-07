@@ -12,10 +12,53 @@ decrypted executable here once known: generated code, function lists and patches
 | Minimum system version (`PS3_SYSTEM_VER`) | 01.93 |
 | Executables | `USRDIR/EBOOT.BIN` only, no game `.sprx` modules |
 | `EBOOT.BIN` (signed SELF) SHA-256 | `73019ff7264b1b0fbcaeac3572994e66e4a1163bd6ceeee333cd9af6d495c5a6` |
-| `EBOOT.ELF` (decrypted) SHA-256 | to be recorded |
-| SDK version (`PT_PROC_PARAM`) | to be recorded |
-| Imported libraries / functions | to be recorded |
-| Embedded SPU programs | to be recorded |
+| `EBOOT.ELF` (decrypted) SHA-256 | `092a8dbf6530e897ab0395ed45b3941e0723b8d50d361b0e958a5a6991d90fbc` |
+| SDK version (`PT_PROC_PARAM`) | `0x190002` (1.90) |
+| Primary thread | priority 1001, stack 128 KB, malloc page size 1 MB |
+| Code (`.text`) | `0x10240`–`0xA73EA8`, 10.4 MB (about 2.7 million instructions) |
+| Function descriptors (`.opd`) | 39,258 at `0xAA8F60` |
+| TLS | 8 bytes initialised, 0x1B4 bytes in total |
+| Imported libraries / functions | 15 / 180 (no `.sprx` modules of the game's own, no variables) |
+| Embedded SPU programs | 3 (6.2 KB, 108 KB, 7.8 KB) |
+
+### Inventory (milestone 1)
+
+Run on the decrypted `EBOOT.ELF` with `tools/ps3_elf_inspect.py`.
+
+Segments: code `0x00010000` (r-x, 10.5 MB), data `0x00AA0000` (rw-, 447 KB), read-only data `0x10000000`
+(714 KB, holds the SPU programs), data and BSS `0x100B0000` (1.6 MB in the file, 3.2 MB in memory). The guest
+image needs well under 32 MB of the 256 MB main memory.
+
+| Library | Functions | Notes |
+|---|---:|---|
+| `sceNp` | 33 | PSN sign-in, trophies did not exist yet: stub as "offline" |
+| `sys_net` | 25 | online play: stub as "no network" |
+| `cellGcmSys` | 20 | RSX setup and command buffers: core of the graphics work |
+| `cellSysutil` | 17 | system callbacks, save data, dialogs, video/audio settings |
+| `sysPrxForUser` | 14 | threads, mutexes, lightweight mutexes, heap, TLS, `sys_process_exit` |
+| `sys_fs` | 14 | files: map `/dev_bdvd/PS3_GAME` to the user's dump on the device |
+| `cellAudio` | 9 | output ports (up to 8 channels): mix down to AAudio |
+| `cellMic` | 9 | voice chat: stub as "no microphone" |
+| `cellAdec` | 8 | audio decoder (probably ATRAC3+ or MP3 for `audiostreams/`) |
+| `cellCelpEnc` | 8 | voice chat codec: stub |
+| `cellNetCtl` | 8 | network state: stub as "disconnected" |
+| `sys_io` | 6 | controller (`cellPad`) |
+| `cellSync` | 4 | atomics shared with the SPUs |
+| `cellRtc` | 3 | clock |
+| `cellSysmodule` | 2 | load/unload system modules: always succeed |
+
+What this means for the plan:
+
+- **Small HLE surface.** 180 functions in total, and about 83 of them (`sceNp`, `sys_net`, `cellMic`,
+  `cellCelpEnc`, `cellNetCtl`) are online or voice chat features that can be stubbed. About 100 functions need
+  real implementations.
+- **No SPURS.** The game does not import `cellSpurs`, so it starts its SPU programs directly through LV2 system
+  calls (`sys_spu_thread_group_*`, `sys_spu_image_*`, `sys_raw_spu_*`). With only 3 SPU programs, an SPU
+  interpreter is a realistic first step, and recompiling the three programs by hand later is a bounded job.
+- **The PPU code is the big part.** 10.4 MB of code and about 39,000 functions. The recompiler has to be
+  automatic and correct by construction; any per-function manual work does not scale here.
+- **Section names are missing.** A decrypted SELF keeps the section headers but not their name table, so the
+  tools identify sections by address and content (`.opd` is the section that holds `e_entry`).
 
 Target device: AYN Thor, Snapdragon 8 Gen 2 (1× Cortex-X3, 4× A715/A710, 3× A510), Adreno 740 (Vulkan 1.3,
 Turnip or Qualcomm driver), 8 GB RAM, Android.

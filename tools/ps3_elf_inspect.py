@@ -54,6 +54,11 @@ P_TYPES = {
 PROC_PARAM_MAGIC = 0x13BCC5F6
 PROC_PRX_MAGIC = 0x1B434CEC
 
+# sys_process_param stores the primary stack size either in bytes or as one of these codes
+# (SYS_PROCESS_PRIMARY_STACK_SIZE_*).
+STACK_SIZE_CODES = {0x10: 32 << 10, 0x20: 64 << 10, 0x30: 96 << 10, 0x40: 128 << 10, 0x50: 256 << 10,
+                    0x60: 512 << 10, 0x70: 1 << 20}
+
 # Suffix appended to a name before hashing it into a 32-bit NID (function or variable ID).
 NID_SUFFIX = bytes.fromhex("6759659904250490566427499489741A")
 
@@ -223,7 +228,7 @@ class Ps3Elf:
             "version": version,
             "sdk_version": f"{sdk:#x}",
             "primary_priority": prio,
-            "primary_stack_size": stack,
+            "primary_stack_size": STACK_SIZE_CODES.get(stack, stack),
             "malloc_page_size": page,
         }
 
@@ -288,7 +293,11 @@ def find_spu_images(data: bytes) -> list[SpuImage]:
 def inspect(path: str, data: bytes) -> Report:
     elf = Ps3Elf(data)
     sections = elf.sections()
-    opd = next((s for s in sections if s.name == ".opd"), None)
+    # Decrypted SELFs keep the section headers but not their name table, so when there is no section
+    # called .opd, take the section that holds the entry point: e_entry always points to a descriptor.
+    opd = next((s for s in sections if s.name == ".opd"), None) or next(
+        (s for s in sections if s.addr <= elf.e_entry < s.addr + s.size), None
+    )
     imports, exports = elf.libraries()
     return Report(
         path=path,
@@ -334,7 +343,7 @@ def print_report(r: Report, symbols: bool, names: dict[int, str]) -> None:
     if r.sections:
         print(f"\nSections: {len(r.sections)}")
         for s in r.sections:
-            print(f"  {s.name:<24} addr={s.addr:#010x} size={s.size:#x}")
+            print(f"  {s.name or '(no name)':<24} addr={s.addr:#010x} size={s.size:#x}")
     if r.opd_entries is not None:
         print(f"\nFunction descriptors (.opd): {r.opd_entries}")
     total = sum(len(lib.functions) for lib in r.imports)
