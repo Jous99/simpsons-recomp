@@ -12,6 +12,7 @@
       Recompile  run ppu-recomp again, then rebuild the game
       Run        start the game
       BuildRun   rebuild, then start the game
+      Update     update this copy to the latest release (scripts\update.ps1), then rebuild everything
       Tests      build and run the tests
 
 .EXAMPLE
@@ -22,7 +23,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("", "Setup", "Build", "Recompile", "Run", "BuildRun", "Tests")]
+    [ValidateSet("", "Setup", "Build", "Recompile", "Run", "BuildRun", "Tests", "Update")]
     [string]$Action = "",
     # The game folder (the one holding PS3_GAME).
     [string]$Game = "game\Simpsons Game, The",
@@ -97,6 +98,19 @@ function Start-Game {
     }
 }
 
+function Update-Copy {
+    & (Join-Path $PSScriptRoot "update.ps1") -Apply
+    if ($LASTEXITCODE -eq 2) { return }  # already up to date
+    if ($LASTEXITCODE -ne 0) { throw "The update failed (see above)" }
+    if (-not (Test-Path -LiteralPath (Join-Path $GamePath "PS3_GAME\USRDIR\EBOOT.elf"))) {
+        Write-Host "No EBOOT.elf in $GamePath yet: run First-time setup once the game is in place."
+        return
+    }
+    # The scripts may have changed too: the rebuild runs in a new PowerShell, with the updated ones.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "launcher.ps1") -Action Setup -Game $GamePath -Config $Config -Jobs $Jobs
+    if ($LASTEXITCODE -ne 0) { throw "The rebuild after the update failed" }
+}
+
 function Invoke-Action([string]$Name) {
     switch ($Name) {
         "Setup"     { Build-Tools; Invoke-Recompile; Build-Game }
@@ -105,6 +119,7 @@ function Invoke-Action([string]$Name) {
         "Run"       { Start-Game }
         "BuildRun"  { Build-Game; Start-Game }
         "Tests"     { Invoke-Script "build.ps1" @{ Config = $Config; Tests = $true } }
+        "Update"    { Update-Copy }
     }
 }
 
@@ -138,6 +153,7 @@ while ($true) {
     Write-Host "  4  Recompile the EBOOT and build"
     Write-Host "  5  First-time setup (tools, recompile, build)"
     Write-Host "  6  Build and run the tests"
+    Write-Host "  u  Update to the latest release (then rebuild)"
     Write-Host "  o  Run options"
     Write-Host "  q  Quit"
     $choice = (Read-Host "Choice").Trim().ToLower()
@@ -149,6 +165,7 @@ while ($true) {
             "4" { Invoke-Action "Recompile" }
             "5" { Invoke-Action "Setup" }
             "6" { Invoke-Action "Tests" }
+            "u" { Invoke-Action "Update" }
             "o" {
                 Write-Host "  h  headless (no window)        : $Headless"
                 Write-Host "  v  without Vulkan (GDI window)  : $NoVulkan"

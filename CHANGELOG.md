@@ -4,6 +4,12 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
+## [Unreleased]
+
+- Launcher: checks GitHub for a newer release when it opens and offers "Update to vX.Y", which updates the
+  source (git fast-forward, or the release's source zip checked against `SHA256SUMS.txt`) and rebuilds the game;
+  `launcher.cmd -Action Update` from a console. Game files, saves and settings are kept.
+
 ## [0.2] - 2026-12-07
 
 The game has sound, and holds its 30 frames per second on the PC.

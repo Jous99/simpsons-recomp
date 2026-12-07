@@ -37,7 +37,8 @@ libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md)
 recompiler/        ppu-recomp (C++20) and its tests
 runtime/include/   PPU state and guest memory helpers used by the generated code
 runtime/src/       the runtime: memory, threads, LV2 system calls, system libraries (simpsons.exe)
-scripts/           launcher.ps1 (build and run menu), build.ps1 (build), recompile.ps1 (run ppu-recomp)
+scripts/           launcher.ps1 (build and run menu), build.ps1 (build), recompile.ps1 (run ppu-recomp),
+                   update.ps1 (update to the latest release)
 tools/             research tools (Python, no dependencies)
 tests/             tests for the tools
 docs/              design and notes on this game
@@ -67,7 +68,15 @@ a text menu):
 .\launcher.cmd -Action BuildRun                  # rebuild what changed, then run
 .\launcher.cmd -Action Run -Resolution 1920x1080 -Fullscreen
 .\launcher.cmd -Action Run -Autopress 4 -Screenshots shots -ScreenshotEvery 300
+.\launcher.cmd -Action Update                    # update to the latest release, then rebuild everything
 ```
+
+Updates: when the launcher window opens it asks GitHub for the latest release (untick "Check for updates" to
+stop that). If there is a newer one, an "Update to vX.Y" button appears: it updates this copy, rebuilds the tools
+and the game, and opens the launcher again. A git clone is fast-forwarded to the release tag (refused if you have
+local changes to tracked files or commits of your own); a copy unpacked from a source zip gets the new source zip,
+checked against the release's `SHA256SUMS.txt`. Your game files, saves and settings (`game\`, `data\`) and the
+build folders are never touched. `scripts\update.cmd -Check` only says whether there is an update.
 
 The same steps by hand:
 

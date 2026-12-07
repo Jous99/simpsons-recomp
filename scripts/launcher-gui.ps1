@@ -7,6 +7,10 @@
     The pictures come from your own copy of the game (PS3_GAME\PIC1.PNG, PIC0.PNG and ICON0.PNG); without
     them it draws its own sky. Builds run scripts\launcher.ps1 -Action ... in the background and their output
     shows in the log panel. Settings are kept in data\launcher.json.
+
+    When it opens, it asks GitHub for the latest release (scripts\update.ps1 -Check, in the background); if
+    there is a newer one, an Update button appears: it updates this copy and rebuilds the game
+    (launcher.ps1 -Action Update), then opens the launcher again.
 #>
 [CmdletBinding()]
 param()
@@ -20,7 +24,7 @@ $SettingsPath = Join-Path $DataDir "launcher.json"
 $Exe = Join-Path $Root "build\Release\simpsons.exe"
 
 # --- Settings ------------------------------------------------------------------------------------
-$cfg = [ordered]@{ Game = "game\Simpsons Game, The"; Resolution = "1280x720"; Fullscreen = $false; Volume = 100; Vulkan = $true; Console = $false; Jobs = 8 }
+$cfg = [ordered]@{ Game = "game\Simpsons Game, The"; Resolution = "1280x720"; Fullscreen = $false; Volume = 100; Vulkan = $true; Console = $false; CheckUpdates = $true; Jobs = 8 }
 if (Test-Path $SettingsPath) {
     try {
         $saved = Get-Content $SettingsPath -Raw | ConvertFrom-Json
@@ -151,6 +155,7 @@ function Get-GamePath {
         </DockPanel>
         <CheckBox x:Name="Vulkan" Content="Vulkan renderer (off: plain picture, no 3D)"/>
         <CheckBox x:Name="ShowConsole" Content="Show the game's log console"/>
+        <CheckBox x:Name="CheckUpdates" Content="Check for updates when the launcher opens"/>
         <TextBlock Style="{StaticResource Label}" Text="Game folder (the one holding PS3_GAME)"/>
         <DockPanel>
           <Button x:Name="Browse" Style="{StaticResource Chunky}" Content="..." DockPanel.Dock="Right" Padding="10,2" Margin="8,0,4,0" FontSize="13"/>
@@ -173,6 +178,7 @@ function Get-GamePath {
           <Button x:Name="Setup" Style="{StaticResource Chunky}" Content="First-time setup" Background="#F7A1C4"/>
           <Button x:Name="Saves" Style="{StaticResource Chunky}" Content="Saves" Background="#FFFFFF"/>
           <Button x:Name="LogToggle" Style="{StaticResource Chunky}" Content="Log" Background="#FFFFFF"/>
+          <Button x:Name="Update" Style="{StaticResource Chunky}" Content="Update" Background="#F26A2E" Visibility="Collapsed"/>
         </WrapPanel>
       </WrapPanel>
     </StackPanel>
@@ -199,7 +205,7 @@ function Get-GamePath {
 
 $window = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($name in "Sky", "Backdrop", "Logo", "TitleText", "Icon", "Resolution", "Fullscreen", "Volume", "VolumeText", "Vulkan", "ShowConsole",
+foreach ($name in "Sky", "Backdrop", "Logo", "TitleText", "Icon", "Resolution", "Fullscreen", "Volume", "VolumeText", "Vulkan", "ShowConsole", "CheckUpdates", "Update",
                   "GameFolder", "Browse", "GameState", "Play", "PlayText", "BuildPlay", "Build", "Recompile", "Setup",
                   "Saves", "LogToggle", "LogPanel", "Log", "Busy", "Status") {
     $ui[$name] = $window.FindName($name)
@@ -280,6 +286,7 @@ function Update-VolumeText {
 Update-VolumeText
 $ui.Vulkan.IsChecked = [bool]$cfg.Vulkan
 $ui.ShowConsole.IsChecked = [bool]$cfg.Console
+$ui.CheckUpdates.IsChecked = [bool]$cfg.CheckUpdates
 $ui.GameFolder.Text = $cfg.Game
 
 function Read-Controls {
@@ -288,6 +295,7 @@ function Read-Controls {
     $cfg.Volume = [int]$ui.Volume.Value
     $cfg.Vulkan = [bool]$ui.Vulkan.IsChecked
     $cfg.Console = [bool]$ui.ShowConsole.IsChecked
+    $cfg.CheckUpdates = [bool]$ui.CheckUpdates.IsChecked
     $cfg.Game = $ui.GameFolder.Text.Trim()
     Save-Settings
 }
@@ -349,6 +357,7 @@ function Update-Buttons {
     else { $ui.PlayText.Text = "PLAY!"; $ui.Play.Background = Get-Brush "#FFD90F" }
     $ui.Busy.Visibility = if ($busy) { "Visible" } else { "Hidden" }
     $ui.Browse.IsEnabled = -not $busy
+    $ui.Update.IsEnabled = -not $busy -and -not $running
     $ui.GameFolder.IsEnabled = -not $busy
 }
 
@@ -402,6 +411,51 @@ function Start-Game {
     Update-Buttons
 }
 
+# --- Updates ---------------------------------------------------------------------------------------
+$script:check = $null      # @{ Process; Json } of the background update check
+$script:latest = $null     # the check's result when a newer release exists
+
+function Start-UpdateCheck {
+    if ($script:check) { return }
+    $dir = Join-Path $DataDir "update"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $json = Join-Path $dir "check.json"
+    Remove-Item -LiteralPath $json -ErrorAction SilentlyContinue
+    $args_ = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'update.ps1')`" -Check -Json `"$json`""
+    $psi = New-Object Diagnostics.ProcessStartInfo "powershell.exe", $args_
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $script:check = @{ Process = [Diagnostics.Process]::Start($psi); Json = $json }
+}
+
+function Complete-UpdateCheck {
+    $json = $script:check.Json
+    $script:check = $null
+    if (-not (Test-Path -LiteralPath $json)) { return }
+    try { $r = Get-Content -Raw -LiteralPath $json | ConvertFrom-Json } catch { return }
+    if ($r.error) { Add-Log "Update check: $($r.error)`r`n"; return }  # offline, for example: say nothing else
+    if ($r.newer) {
+        $script:latest = $r
+        $ui.Update.Content = "Update to $($r.latest)"
+        $ui.Update.Visibility = "Visible"
+        if (-not $script:job -and -not $script:game) { Set-Status "Ay caramba! Version $($r.latest) is out: click Update." }
+    }
+}
+
+function Start-Update {
+    if (-not $script:latest) { return }
+    $from = if ($script:latest.local) { $script:latest.local } else { "this version" }
+    $answer = [Windows.MessageBox]::Show($window,
+        "Update from $from to $($script:latest.latest)?`n`nYour game files, saves and settings are kept. The tools and the game are rebuilt afterwards, which takes several minutes. The launcher opens again when it is done.",
+        "Update", "OKCancel", "Question")
+    if ($answer -ne "OK") { return }
+    $ui.LogPanel.Visibility = "Visible"
+    Start-Task "Update" "Updating" {
+        Start-Process -FilePath (Join-Path $Root "launcher.cmd") -WorkingDirectory $Root -WindowStyle Hidden
+        $window.Close()
+    }
+}
+
 function Stop-Game {
     if ($script:game -and -not $script:game.HasExited) {
         & taskkill.exe /F /T /PID $script:game.Id | Out-Null
@@ -430,6 +484,7 @@ $timer.Add_Tick({
             }
         }
     }
+    if ($script:check -and $script:check.Process.HasExited) { Complete-UpdateCheck }
     if ($script:tail) { Add-Log (Read-NewText $script:tail) }
     if ($script:game -and $script:game.HasExited) {
         if ($script:tail) { Add-Log (Read-NewText $script:tail) }
@@ -457,6 +512,8 @@ $ui.Saves.Add_Click({
     New-Item -ItemType Directory -Force $saves | Out-Null
     Start-Process explorer.exe $saves
 })
+$ui.Update.Add_Click({ Start-Update })
+$ui.CheckUpdates.Add_Click({ Read-Controls; if ($cfg.CheckUpdates) { Start-UpdateCheck } })
 $ui.LogToggle.Add_Click({
     $ui.LogPanel.Visibility = if ($ui.LogPanel.Visibility -eq "Visible") { "Collapsed" } else { "Visible" }
 })
@@ -487,6 +544,7 @@ Update-Pictures
 Update-Buttons
 Set-Status "Welcome to Springfield!"
 $timer.Start()
+if ($cfg.CheckUpdates -and -not $env:SIMPSONS_LAUNCHER_SNAPSHOT) { Start-UpdateCheck }
 if ($env:SIMPSONS_LAUNCHER_SNAPSHOT) {
     # For checking the layout: save the window's picture as a PNG and close.
     $window.Add_ContentRendered({
