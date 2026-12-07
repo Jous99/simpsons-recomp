@@ -53,6 +53,8 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/hle_cell_fs.cpp
         runtime/src/hle_misc.cpp
         runtime/src/hle_cell_gcm.cpp
+        runtime/src/rsx.cpp
+        runtime/src/window.cpp
         runtime/src/hle_cell_audio.cpp
         runtime/src/hle_cell_pad.cpp
         runtime/src/hle_cell_game.cpp
@@ -64,7 +66,7 @@ if(SIMPSONS_GENERATED_DIR)
     )
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput)
+    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm xinput user32 gdi32)
     # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
     target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
 endif()

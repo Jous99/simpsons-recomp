@@ -1,7 +1,9 @@
 // simpsons: runs the recompiled game.
 //
 //   simpsons.exe <game folder> [--elf <EBOOT.elf>] [--data <folder>] [--dump-after <seconds>] [--dump-every <seconds>]
-//                [--autopress <seconds>]
+//                [--autopress <seconds>] [--headless] [--screenshots <folder>] [--screenshot-every <flips>]
+//
+// --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
 //
 // <game folder> contains PS3_GAME. By default the executable is <game folder>\PS3_GAME\USRDIR\EBOOT.elf and the
 // writable data (saves, caches) goes to .\data.
@@ -14,6 +16,7 @@
 #include <string>
 #include <thread>
 
+#include "rsx.h"
 #include "runtime.h"
 
 int main(int argc, char** argv) {
@@ -26,13 +29,20 @@ int main(int argc, char** argv) {
     fs::path elf = game / "PS3_GAME" / "USRDIR" / "EBOOT.elf";
     fs::path data = fs::current_path() / "data";
     int dump_after = 0, dump_every = 0;
-    for (int i = 2; i + 1 < argc; i += 2) {
+    rsx::WindowOptions window;
+    std::string screenshots;
+    for (int i = 2; i < argc; i++) {
         std::string opt = argv[i];
-        if (opt == "--elf") elf = argv[i + 1];
-        else if (opt == "--data") data = argv[i + 1];
-        else if (opt == "--dump-after") dump_after = std::atoi(argv[i + 1]);
-        else if (opt == "--dump-every") dump_every = std::atoi(argv[i + 1]);
-        else if (opt == "--autopress") rt::g_autopress_seconds = std::atoi(argv[i + 1]);
+        if (opt == "--headless") { window.headless = true; continue; }
+        if (i + 1 >= argc) break;
+        i++;
+        if (opt == "--elf") elf = argv[i];
+        else if (opt == "--data") data = argv[i];
+        else if (opt == "--dump-after") dump_after = std::atoi(argv[i]);
+        else if (opt == "--dump-every") dump_every = std::atoi(argv[i]);
+        else if (opt == "--autopress") rt::g_autopress_seconds = std::atoi(argv[i]);
+        else if (opt == "--screenshots") screenshots = argv[i];
+        else if (opt == "--screenshot-every") window.screenshot_every = std::atoi(argv[i]);
     }
     if (!fs::exists(game / "PS3_GAME")) {
         std::fprintf(stderr, "%s does not contain PS3_GAME\n", game.string().c_str());
@@ -42,6 +52,12 @@ int main(int argc, char** argv) {
     rt::g_game_dir = fs::absolute(game);
     rt::g_data_dir = fs::absolute(data);
     fs::create_directories(rt::g_data_dir);
+
+    if (!screenshots.empty()) {
+        window.screenshot_dir = screenshots.c_str();
+        if (window.screenshot_every <= 0) window.screenshot_every = 60;
+    }
+    rsx::window_init(window);
 
     timeBeginPeriod(1);  // 1 ms sleeps: the game times frames and audio with short waits
     rt::memory_init();

@@ -25,7 +25,7 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: translates 100% of the game's instructions (integer, FPU, VMX, switch tables); not run yet |
 | SPU | Runs the embedded SPU programs: interpreter first, recompiled later | `runtime/src/`: interpreter, MFC and LV2 SPU thread groups; the intro movie decodes on it |
 | HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | `runtime/src/`: enough to run the front end |
-| RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | planned |
+| RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | `runtime/src/rsx.cpp`: command processor, clears, copies, flips, a window; drawing planned |
 | Android app | Gradle/NDK project: window, input, audio, file access | planned |
 
 Where it helps, pieces are adapted from RPCS3 (GPL-2.0), which already describes PPU/SPU semantics, the system
@@ -67,8 +67,9 @@ build\Release\simpsons.exe "game\Simpsons Game, The"
 The log goes to the console. `--dump-after 30` prints where every thread (PPU and SPU) is after 30 seconds,
 `--dump-every 5` repeats that every 5 seconds, and `--autopress 4`
 presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
-X = circle, A = square, S = triangle). There is no window or sound yet: the game runs its front end without
-graphics. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
+X = circle, A = square, S = triangle). A window shows the display buffer; nothing is drawn into it yet besides
+clears, and there is no sound. `--headless` runs without the window and `--screenshots <folder>` saves a PNG of
+every 60th flip. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even

@@ -12,6 +12,7 @@
 #include <mutex>
 #include <vector>
 
+#include "rsx.h"
 #include "runtime.h"
 
 namespace rt {
@@ -335,6 +336,7 @@ void dump_threads() {
         ResumeThread(th->handle);
     }
     dump_spu_threads();
+    rsx::dump_stats();
     print_call_stats();
 }
 

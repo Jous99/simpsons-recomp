@@ -1,8 +1,8 @@
 // cellGcmSys: set-up of the RSX (video memory, I/O mapping, command buffer, control register, labels) and the
 // display flip.
 //
-// There is no renderer yet: a host thread reads the command buffer and carries out only the commands that the game
-// uses to follow the RSX's progress (see rsx_thread), and every flip completes at once at 60 Hz.
+// The RSX itself (command processor, flips, window) is in rsx.cpp; flips and waits for flips are queued here as
+// commands in the game's command buffer, as libgcm does.
 #include <windows.h>
 
 #include <atomic>
@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "hle.h"
+#include "rsx.h"
 
 namespace rt {
 
@@ -23,16 +24,11 @@ constexpr uint32_t CELL_GCM_ERROR_FAILURE = 0x802100FF;
 struct Gcm {
     std::mutex lock;
     uint32_t io_address = 0, io_size = 0;
-    // I/O offset -> main memory address, in 1 MB pages (0 = not mapped).
-    uint32_t io_to_ea[4096] = {};
     uint32_t context_pointer = 0;  // the game's CellGcmContextData* variable
     uint32_t context = 0;          // the default CellGcmContextData {begin, end, current, callback}
     uint32_t control = 0;          // CellGcmControl {put, get, ref}
     uint32_t labels = 0;           // 256 labels of 16 bytes
     uint32_t config = 0;
-    std::atomic<uint32_t> flip_status{0};
-    uint64_t flips = 0;
-    std::chrono::steady_clock::time_point next_frame{};
     bool initialised = false;
 };
 
@@ -40,120 +36,43 @@ Gcm g_gcm;
 
 bool map_io(uint32_t ea, uint32_t io, uint32_t size) {
     if ((ea | io | size) & 0xFFFFF) return false;
-    for (uint32_t i = 0; i < size >> 20; i++) g_gcm.io_to_ea[(io >> 20) + i] = ea + (i << 20);
+    for (uint32_t i = 0; i < size >> 20; i++) rsx::g_io_to_ea[(io >> 20) + i] = ea + (i << 20);
     return true;
 }
 
-// The callback that libgcm's inline functions call when the command buffer is full: with nothing to execute the
-// commands, the buffer simply starts over.
+uint32_t io_offset_of_default(uint32_t addr) { return addr - g_gcm.io_address; }
+
+// The callback that libgcm's inline functions call when the default command buffer is full: the commands written
+// so far are handed to the RSX, followed by a jump back to the start of the buffer, and once the RSX has caught
+// up the game writes from the start again.
 void command_buffer_callback(ppu::Context& ctx) {  // (CellGcmContextData*, u32 words needed)
     uint32_t c = arg32(ctx, 0);
-    static int calls = 0;
-    if (++calls <= 5)
-        log("command buffer callback: context 0x%08x {begin 0x%08x, end 0x%08x, current 0x%08x}, %u words", c,
-            ppu::read32(c), ppu::read32(c + 4), ppu::read32(c + 8), arg32(ctx, 1));
-    ppu::write32(c + 8, ppu::read32(c));
+    uint32_t begin = ppu::read32(c), current = ppu::read32(c + 8);
+    uint32_t begin_offset = io_offset_of_default(begin);
+    ppu::write32(current, 0x20000000 | begin_offset);  // old jump
+    ppu::write32(g_gcm.control, begin_offset);          // put
+    while (ppu::read32(g_gcm.control + 4) != begin_offset) std::this_thread::yield();
+    ppu::write32(c + 8, begin);
     ctx.r[3] = CELL_OK;
 }
 
-// --- Command processor --------------------------------------------------------------------------------
-//
-// Reads the command buffer from get to put like the RSX front end does. It follows jumps, calls and returns and
-// carries out the commands the game uses to track the RSX: the reference value (control register "ref") and
-// semaphores (labels). Drawing commands are skipped.
-
-constexpr uint32_t NV406E_SET_REFERENCE = 0x0050;
-constexpr uint32_t NV406E_SEMAPHORE_OFFSET = 0x0064;
-constexpr uint32_t NV406E_SEMAPHORE_ACQUIRE = 0x0068;
-constexpr uint32_t NV406E_SEMAPHORE_RELEASE = 0x006C;
-constexpr uint32_t NV4097_SET_SEMAPHORE_OFFSET = 0x1D6C;
-constexpr uint32_t NV4097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
-constexpr uint32_t NV4097_TEXTURE_READ_SEMAPHORE_RELEASE = 0x1D74;
-
-// Main memory address of an I/O offset (0 if it is not mapped).
-uint32_t io_address(uint32_t offset) {
-    uint32_t page = g_gcm.io_to_ea[(offset >> 20) & 0xFFF];
-    return page ? page + (offset & 0xFFFFF) : 0;
+// Makes room for `words` words in a command buffer, like libgcm's inline functions do.
+void reserve(ppu::Context& ctx, uint32_t context, uint32_t words) {
+    if (ppu::read32(context + 8) + 4 * words >= ppu::read32(context + 4))
+        call_guest(ctx, ppu::read32(context + 12), {context, words});
 }
 
-struct Fifo {
-    uint32_t semaphore_offset = 0;      // NV406E
-    uint32_t back_semaphore_offset = 0; // NV4097
-    uint32_t call_return = 0xFFFFFFFF;
-    uint64_t methods = 0;
-};
-
-void execute_method(Fifo& f, uint32_t method, uint32_t arg) {
-    f.methods++;
-    switch (method) {
-    case NV406E_SET_REFERENCE: ppu::write32(g_gcm.control + 8, arg); break;
-    case NV406E_SEMAPHORE_OFFSET: f.semaphore_offset = arg; break;
-    case NV406E_SEMAPHORE_ACQUIRE: {
-        // Waits for the PPU to write the label; gives up after a second rather than hang the game for good.
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-        while (ppu::read32(g_gcm.labels + f.semaphore_offset) != arg) {
-            if (std::chrono::steady_clock::now() > deadline) {
-                log("RSX: semaphore acquire at label offset 0x%x (want 0x%x) timed out", f.semaphore_offset, arg);
-                break;
-            }
-            std::this_thread::yield();
-        }
-        break;
-    }
-    case NV406E_SEMAPHORE_RELEASE: ppu::write32(g_gcm.labels + f.semaphore_offset, arg); break;
-    case NV4097_SET_SEMAPHORE_OFFSET: f.back_semaphore_offset = arg; break;
-    case NV4097_BACK_END_WRITE_SEMAPHORE_RELEASE:
-        // The back end swaps the red and blue bytes of the value it writes.
-        ppu::write32(g_gcm.labels + f.back_semaphore_offset,
-                     (arg & 0xFF00FF00) | ((arg & 0xFF) << 16) | ((arg >> 16) & 0xFF));
-        break;
-    case NV4097_TEXTURE_READ_SEMAPHORE_RELEASE: ppu::write32(g_gcm.labels + f.back_semaphore_offset, arg); break;
-    default: break;
-    }
-}
-
-void rsx_thread() {
-    Fifo f;
-    uint32_t reported_bad = 0xFFFFFFFF;
-    for (;;) {
-        uint32_t put = ppu::read32(g_gcm.control);
-        uint32_t get = ppu::read32(g_gcm.control + 4);
-        if (get == put) {
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-            continue;
-        }
-        uint32_t addr = io_address(get);
-        if (!addr) {
-            if (reported_bad != get) log("RSX: get 0x%08x is not mapped", get);
-            reported_bad = get;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
-        }
-        uint32_t cmd = ppu::read32(addr);
-        uint32_t next = get + 4;
-        if ((cmd & 0xE0000003) == 0x20000000) {         // old jump
-            next = cmd & 0x1FFFFFFC;
-        } else if ((cmd & 3) == 1) {                      // jump
-            next = cmd & 0xFFFFFFFC;
-        } else if ((cmd & 3) == 2) {                      // call
-            f.call_return = get + 4;
-            next = cmd & 0xFFFFFFFC;
-        } else if (cmd == 0x00020000) {                   // return
-            next = f.call_return;
-            f.call_return = 0xFFFFFFFF;
-        } else if (cmd != 0) {
-            uint32_t count = (cmd >> 18) & 0x7FF;
-            uint32_t method = cmd & 0xFFFC;
-            bool same_method = (cmd & 0x40000000) != 0;
-            // The arguments must already be in memory: the game moves put past them only once written.
-            for (uint32_t i = 0; i < count; i++) {
-                uint32_t a = io_address(get + 4 + 4 * i);
-                execute_method(f, same_method ? method : method + 4 * i, a ? ppu::read32(a) : 0);
-            }
-            next = get + 4 + 4 * count;
-        }
-        ppu::write32(g_gcm.control + 4, next);
-    }
+// Writes a method with its arguments at the context's current position; the RSX sees it when put moves past it
+// (moved by the game, or here for the default context).
+void emit(ppu::Context& ctx, uint32_t context, uint32_t method, std::initializer_list<uint32_t> args) {
+    uint32_t words = 1 + static_cast<uint32_t>(args.size());
+    reserve(ctx, context, words);
+    uint32_t at = ppu::read32(context + 8);
+    ppu::write32(at, static_cast<uint32_t>(args.size()) << 18 | method);
+    uint32_t i = 1;
+    for (uint32_t a : args) ppu::write32(at + 4 * i++, a);
+    ppu::write32(context + 8, at + 4 * words);
+    if (context == g_gcm.context) ppu::write32(g_gcm.control, io_offset_of_default(at + 4 * words));
 }
 
 void _cellGcmInitBody(ppu::Context& ctx) {  // (CellGcmContextData** context, u32 cmdSize, u32 ioSize, u32 ioAddress)
@@ -192,7 +111,7 @@ void _cellGcmInitBody(ppu::Context& ctx) {  // (CellGcmContextData** context, u3
     g_gcm.context_pointer = context_pointer;
     ppu::write32(context_pointer, g_gcm.context);
     g_gcm.initialised = true;
-    std::thread(rsx_thread).detach();
+    rsx::start({g_gcm.control, g_gcm.labels, kRsxLocal, kLocalSize});
     ctx.r[3] = CELL_OK;
 }
 
@@ -216,7 +135,7 @@ void cellGcmAddressToOffset(ppu::Context& ctx) {  // (address, u32* offset)
     } else {
         std::lock_guard lock(g_gcm.lock);
         for (uint32_t i = 0; i < 4096; i++) {
-            uint32_t ea = g_gcm.io_to_ea[i];
+            uint32_t ea = rsx::g_io_to_ea[i];
             if (ea && addr >= ea && addr - ea < 0x100000) { offset = (i << 20) + (addr - ea); break; }
         }
     }
@@ -231,7 +150,7 @@ void cellGcmMapMainMemory(ppu::Context& ctx) {  // (ea, size, u32* offset)
     // The first free run of I/O pages that is large enough.
     uint32_t pages = size >> 20, run = 0;
     for (uint32_t i = 0; i < 4096; i++) {
-        run = g_gcm.io_to_ea[i] ? 0 : run + 1;
+        run = rsx::g_io_to_ea[i] ? 0 : run + 1;
         if (pages && run == pages) {
             uint32_t io = (i + 1 - pages) << 20;
             if (!map_io(ea, io, size)) break;
@@ -258,32 +177,28 @@ void cellGcmGetTiledPitchSize(ppu::Context& ctx) {
 }
 
 void cellGcmSetDisplayBuffer(ppu::Context& ctx) {  // (id, offset, pitch, width, height)
-    log("cellGcmSetDisplayBuffer(%u): offset 0x%08x, pitch %u, %ux%u", arg32(ctx, 0), arg32(ctx, 1), arg32(ctx, 2),
+    uint32_t id = arg32(ctx, 0);
+    log("cellGcmSetDisplayBuffer(%u): offset 0x%08x, pitch %u, %ux%u", id, arg32(ctx, 1), arg32(ctx, 2),
         arg32(ctx, 3), arg32(ctx, 4));
+    if (id > 7) { ctx.r[3] = CELL_GCM_ERROR_FAILURE; return; }
+    rsx::set_display_buffer(id, {arg32(ctx, 1), arg32(ctx, 2), arg32(ctx, 3), arg32(ctx, 4)});
     ctx.r[3] = CELL_OK;
 }
 
-void cellGcmGetFlipStatus(ppu::Context& ctx) { ctx.r[3] = g_gcm.flip_status.load(); }
-void cellGcmResetFlipStatus(ppu::Context& ctx) { g_gcm.flip_status = 1; }  // CELL_GCM_DISPLAY_FLIP_STATUS_WAITING
+void cellGcmGetFlipStatus(ppu::Context& ctx) { ctx.r[3] = rsx::flip_status(); }
+void cellGcmResetFlipStatus(ppu::Context& ctx) { rsx::reset_flip_status(); }
 
-// The flip happens at once, paced to 60 frames per second.
+// Queues the flip as a command: the RSX shows the buffer when it reaches it (paced to 60 Hz there).
 void cellGcmSetFlip(ppu::Context& ctx) {  // (CellGcmContextData*, buffer id)
-    using clock = std::chrono::steady_clock;
-    constexpr auto kFrame = std::chrono::microseconds(16667);
-    auto now = clock::now();
-    if (g_gcm.next_frame > now) std::this_thread::sleep_until(g_gcm.next_frame);
-    g_gcm.next_frame = std::max(g_gcm.next_frame, now) + kFrame;
-    if (++g_gcm.flips <= 3 || g_gcm.flips % 600 == 0) {
-        static clock::time_point last_report = now;
-        static uint64_t last_flips = 0;
-        double seconds = std::chrono::duration<double>(now - last_report).count();
-        log("flip %llu (buffer %u), %.1f flips/s", static_cast<unsigned long long>(g_gcm.flips), arg32(ctx, 1),
-            seconds > 0 ? static_cast<double>(g_gcm.flips - last_flips) / seconds : 0.0);
-        last_report = now;
-        last_flips = g_gcm.flips;
-    }
-    g_gcm.flip_status = 0;  // CELL_GCM_DISPLAY_FLIP_STATUS_DONE
+    uint32_t context = arg32(ctx, 0), id = arg32(ctx, 1);
+    if (id > 7) { ctx.r[3] = CELL_GCM_ERROR_FAILURE; return; }
+    emit(ctx, context, 0xFEAC, {id});  // GCM_FLIP_COMMAND
     ctx.r[3] = CELL_OK;
+}
+
+// The next commands wait until the last flip is done (label 1 is cleared by the flip).
+void cellGcmSetWaitFlip(ppu::Context& ctx) {  // (CellGcmContextData*)
+    emit(ctx, arg32(ctx, 0), 0x0064, {0x10, 0});  // NV406E_SEMAPHORE_OFFSET, NV406E_SEMAPHORE_ACQUIRE
 }
 
 void return_ok(ppu::Context& ctx) { ctx.r[3] = CELL_OK; }
@@ -304,13 +219,13 @@ void register_cell_gcm() {
     hle_register("cellGcmGetFlipStatus", cellGcmGetFlipStatus);
     hle_register("cellGcmResetFlipStatus", cellGcmResetFlipStatus);
     hle_register("cellGcmSetFlip", cellGcmSetFlip);
+    hle_register("cellGcmSetWaitFlip", cellGcmSetWaitFlip);
     // Nothing to do without an RSX: tiles, Z-cull, flip mode, user commands and handlers.
     hle_register("_cellGcmFunc15", return_ok);
     hle_register("cellGcmSetTile", return_ok);
     hle_register("cellGcmSetInvalidateTile", return_ok);
     hle_register("cellGcmSetZcull", return_ok);
     hle_register("cellGcmSetFlipMode", return_void);
-    hle_register("cellGcmSetWaitFlip", return_void);
     hle_register("cellGcmSetUserHandler", return_void);
     hle_register("cellGcmSetUserCommand", return_void);
 }

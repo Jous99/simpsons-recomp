@@ -119,7 +119,9 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    game's instructions, section 5); the check against an interpreter or real hardware is still to do.*
 5. **SPU interpreter** and the `sysSpu`/`cellSpurs` paths the game uses. *Interpreter, MFC and the LV2 SPU
    thread group calls done (section 6); the intro movie decodes on the SPUs.*
-6. **RSX.** Command parser and Vulkan backend on Windows until the first frame.
+6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Command processor, register
+   state, surface clears, buffer copies, flips through the command buffer and a window done (section 7); the
+   draw path is planned there.*
 7. **Android.** Same runtime built with the NDK; first frame on the Thor.
 8. **Performance**: SPU recompilation, shader cache, frame pacing.
 
@@ -223,7 +225,9 @@ thread per PPU thread and per SPU thread.
 | `hle.cpp` | Dispatch by NID. `tools/nid_names.txt` names every NID (`tools/gen_nid_table.py` writes `nid_table.inc`); an unimplemented function is logged once and returns `CELL_OK` |
 | `hle_sys_prx_for_user.cpp` | Lightweight mutexes, TLS, threads, process exit |
 | `hle_cell_fs.cpp` | Files: `/dev_bdvd` and `/app_home` map to the game folder, `/dev_hdd0` to `data/` |
-| `hle_cell_gcm.cpp` | RSX set-up: local memory, I/O mapping, command buffer, control register, labels, flips (paced to 60 Hz). A command processor follows the command buffer and carries out reference and semaphore commands; it draws nothing yet |
+| `hle_cell_gcm.cpp` | RSX set-up: local memory, I/O mapping, command buffer, control register, labels, display buffers. Flips and waits for flips are written into the command buffer, as libgcm does |
+| `rsx.cpp` | The RSX command processor (section 7) |
+| `window.cpp` | The window (GDI for now), and PNG screenshots of flips |
 | `hle_cell_audio.cpp` | Audio ports consumed at 48 kHz in 256-sample blocks, with notification events; no sound output yet |
 | `hle_cell_pad.cpp` | One DualShock 3 from XInput or the keyboard |
 | `hle_cell_game.cpp` | Game data check (calls the game's callback) |
@@ -245,7 +249,10 @@ code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
   function has been called; `--dump-every <seconds>` repeats it. SPU threads show their program counter, the
   channel they wait on, how many instructions they ran and their lock-line atomics. Useful to find what a stalled
   game waits for.
-- The flip log reports flips per second.
+- The flip log reports flips per second, and the RSX's clears, draws and copies so far; the thread dump adds how
+  often each RSX method was written and its last value.
+- `--headless` runs without a window; `--screenshots <folder>` writes a PNG of every 60th flip
+  (`--screenshot-every <n>` to change it).
 - `--autopress <seconds>` presses START and cross in turns, for runs without anyone at the controls.
 
 ### Where it stands on BLES00142
@@ -270,5 +277,57 @@ ends normally. The interpreter runs about 150 million SPU instructions per secon
 then runs at 30 flips per second without opening other files; what it shows, and so what it waits for, needs
 the RSX output.
 
-Next: a window with the RSX output (milestone 6). Writing an actual save has not been exercised yet; it needs
-the game to reach gameplay.
+Writing an actual save has not been exercised yet; it needs the game to reach gameplay.
+
+## 7. RSX (milestone 6)
+
+`rsx.cpp` runs on its own host thread like the RSX front end: it reads the command buffer from `get` to `put`,
+follows jumps, calls and returns, and writes every method into a register file (`regs[method / 4]`). The methods
+that do something act when written:
+
+| Methods | What happens |
+|---|---|
+| `NV406E` reference, semaphore acquire/release; `NV4097` back-end and texture semaphores | Control register `ref` and labels, as before |
+| `CLEAR_SURFACE` | Clears color targets A–D and depth/stencil in guest memory, within the surface clip and the scissor, honouring the channel mask (linear surfaces only) |
+| `NV0039` buffer notify | Line copy between local and main memory (format 1:1) |
+| `GCM_FLIP_COMMAND` (`0xFEAC`) | Paced to 60 Hz; shows the display buffer, clears label 1 and sets the flip status to done |
+| `SET_BEGIN_END` | Counted as a draw; nothing is drawn yet |
+
+`cellGcmSetFlip` writes the flip command into the game's command buffer, as libgcm does (and bumps `put` for the
+default buffer only), so the flip happens in order with the frame's commands. `cellGcmSetWaitFlip` writes a
+semaphore acquire on label 1. The default buffer's callback hands what was written to the RSX and wraps to the
+start once the RSX has caught up.
+
+The window shows the display buffer from guest memory with GDI. While nothing is drawn, the picture is only what
+clears and copies leave there.
+
+### What the front end draws
+
+With the window in place, 40 seconds of the front end (about 1000 flips at 29 flips per second) show:
+
+- One 1280x720 A8R8G8B8 color surface with Z24S8 depth, rendered straight into the display buffers (color
+  target A at the back buffer's offset), so no copy to the display buffer is needed.
+- Four clears and two draws per frame. Each draw is `DRAW_ARRAYS` of 4 vertices (a full-screen quad) with a
+  vertex program loaded through the transform program registers and a fragment program in local memory.
+- Three textures: a 1280x720 8-bit one and two 640x360 8-bit ones — the Y, U and V planes of a video frame,
+  converted to RGB by the fragment program. The Y plane holds black: the movie player keeps showing the last
+  frame of `ealogo.vp6`, which fades to black. So the front end is still in the movie player; why it does not
+  leave it (the end of the audio stream, an event from the decoder) is the next thing to find, now that the
+  RSX side is not in the way.
+- No semaphore acquire times out.
+
+### The draw path (next)
+
+1. **Vertex input**: `SET_VERTEX_DATA_ARRAY_FORMAT/OFFSET` (16 attributes), inline arrays and index buffers,
+   converted from big-endian on upload.
+2. **Shaders**: decompile RSX vertex programs (the 512-slot transform program memory, 128-bit instructions with
+   vector and scalar parts) and fragment programs (in local or main memory, with inline constants) to SPIR-V via
+   GLSL, as RPCS3's decompilers do; cache by hash of the microcode.
+3. **Textures**: the 16 fragment texture units (format, swizzled/linear, remap, filtering); upload from guest
+   memory, invalidated when the game writes there (page protection or hashing).
+4. **Render targets** in Vulkan images, with the surface formats above; copy back to guest memory where the game
+   reads them (display buffer for the window at first, then only when needed).
+5. **Vulkan backend** (Vulkan 1.1, so the same code runs on the Adreno 740): pipeline state from the blend,
+   depth, stencil, cull and viewport registers, one render pass per surface set-up.
+
+The first target is these video frames: 3 textures, a full-screen quad and one fragment program.
