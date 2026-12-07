@@ -176,7 +176,7 @@ try {
     if ($Apply) {
         if (-not $newer) { Write-Host "Already up to date."; exit 2 }
         if ($how -eq "git") { Update-Git $latest } else { Update-Zip $release }
-        Write-Host "Updated to $latest. Rebuild the game now (launcher: First-time setup, or launcher.cmd -Action Setup)."
+        Write-Host "Updated to $latest. Rebuild the game now (SimpsonsLauncher.exe: First-time setup, or launcher.cmd -Action Setup)."
         exit 0
     }
     if ($newer) { Write-Host "An update is available: $latest"; exit 0 }

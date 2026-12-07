@@ -68,6 +68,10 @@ $buildArgs = @("--build", $buildDir)
 if ($Target) { $buildArgs += @("--target", $Target) }
 if ($Jobs -gt 0) { $buildArgs += @("--parallel", $Jobs) }
 Invoke-Step "Building" { cmake @buildArgs }
+if (-not $Target) {
+    # The launcher window (C#, built by the compiler that ships with Windows): SimpsonsLauncher.exe in the root.
+    Invoke-Step "Building the launcher" { & (Join-Path $Root "launcher\build.cmd") }
+}
 if ($Tests) {
     Invoke-Step "Running tests" { ctest --test-dir $buildDir --output-on-failure }
 }

@@ -3,8 +3,7 @@
     Builds and runs the Windows version of the port from one place.
 
 .DESCRIPTION
-    This is the console version: launcher.cmd with no arguments opens the launcher window (launcher-gui.ps1)
-    instead. With no -Action, shows a text menu. Each action calls the other scripts (build.ps1, recompile.ps1), so the
+    This is the console version, and what the launcher window (SimpsonsLauncher.exe) runs for its builds. With no -Action, shows a text menu. Each action calls the other scripts (build.ps1, recompile.ps1), so the
     launcher adds no build logic of its own:
 
       Setup      first build: tools, then ppu-recomp on the EBOOT, then the game (several minutes)

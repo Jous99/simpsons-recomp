@@ -4,6 +4,15 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
+## [Unreleased]
+
+- Launcher: `SimpsonsLauncher.exe`, a Windows program (C#/WPF on the .NET Framework that ships with Windows),
+  replaces the PowerShell window; same look and features, with a doughnut icon. Releases add
+  `simpsons-recomp-vX.Y-windows-x64.zip` with it ready to open; in a git clone `launcher.cmd` builds it once,
+  and every build of the tools rebuilds it (it replaces itself even while open).
+- Release workflow: the check that no package holds game-derived files now looks inside every package (it only
+  listed the first one).
+
 ## [0.2.1] - 2026-12-07
 
 Less crackling sound, and the launcher can update itself.

@@ -55,15 +55,18 @@ Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* compone
 [Vulkan SDK](https://vulkan.lunarg.com/) (its installer sets `VULKAN_SDK`; the build uses its headers, loader and
 shaderc).
 
-The quickest way is the launcher: double-click `launcher.cmd`. Its window does the first-time setup (tools,
+The quickest way is the launcher, `SimpsonsLauncher.exe`: in a release it is ready in the main zip; in a git
+clone, double-click `launcher.cmd` once and it builds it (a few seconds with the C# compiler that ships with
+Windows, `launcher\build.cmd`) and opens it; every build of the tools rebuilds it. Its window does the first-time setup (tools,
 recompiling your EBOOT.elf, building the game), rebuilds, and plays the game at the resolution you pick, in a
 window or full screen (Alt+Enter switches in game), with the build and game logs in a panel. It shows the game's
 own artwork, read from your copy (`PS3_GAME\PIC1.PNG`, `PIC0.PNG`, `ICON0.PNG`), and keeps its settings in
-`data\launcher.json`. From a console, `launcher.cmd` takes the same actions (`scripts\launcher.cmd` alone shows
-a text menu):
+`data\launcher.json`. The window is a plain Windows program (C# and WPF on the .NET Framework that comes with
+Windows); for builds and updates it runs `scripts\launcher.ps1` hidden. From a console, `launcher.cmd` takes the
+same actions (`scripts\launcher.cmd` alone shows a text menu):
 
 ```
-.\launcher.cmd                                   # the launcher window
+.\launcher.cmd                                   # the launcher window (builds SimpsonsLauncher.exe if needed)
 .\launcher.cmd -Action Setup                     # first build: tools, recompile, game (several minutes)
 .\launcher.cmd -Action BuildRun                  # rebuild what changed, then run
 .\launcher.cmd -Action Run -Resolution 1920x1080 -Fullscreen
@@ -110,9 +113,11 @@ translated yet. The generated code is about 210 MB of C++ and compiles in about 
 ## Releases
 
 Each `vX.Y` tag is built and tested on a Windows runner and published on Forgejo and on the GitHub mirror
-(`.github/workflows/release.yml`; notes from [CHANGELOG.md](CHANGELOG.md)). A release has the tools
-(`ppu-recomp`, `rsx_shader_tool`) and the source of that version. It never has the game: `simpsons.exe` contains the
-recompiled game code, so you build it from your own copy with `launcher.cmd` -> First-time setup.
+(`.github/workflows/release.yml`; notes from [CHANGELOG.md](CHANGELOG.md)). A release has
+`simpsons-recomp-vX.Y-windows-x64.zip` (the source with `SimpsonsLauncher.exe` built: unpack it and open the
+launcher), the tools (`ppu-recomp`, `rsx_shader_tool`) and the bare source. It never has the game:
+`simpsons.exe` contains the recompiled game code, so you build it from your own copy with the launcher ->
+First-time setup.
 
 ## Getting the source
 

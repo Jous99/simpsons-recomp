@@ -4,9 +4,10 @@
 # It runs when a vX.Y tag arrives (the Forgejo push mirror pushes it to GitHub), or by hand for an existing tag.
 # It never deletes or overwrites releases or attachments: if the release exists, only missing files are added.
 #
-# What a release contains: the tools (ppu-recomp, rsx_shader_tool) and the source of that version. Never the game
-# or anything derived from it: simpsons.exe holds the recompiled game code, so every user builds their own from
-# their own copy (launcher.cmd -> First-time setup). Nothing here can see game files: they never leave the user's PC.
+# What a release contains: the source of that version with the launcher (SimpsonsLauncher.exe) ready to open, the
+# tools (ppu-recomp, rsx_shader_tool) and the bare source (the launcher's updater uses it). Never the game or
+# anything derived from it: simpsons.exe holds the recompiled game code, so every user builds their own from their
+# own copy (SimpsonsLauncher.exe -> First-time setup). Nothing here can see game files: they never leave the user's PC.
 #
 # Secret of the GitHub repository (Settings -> Secrets and variables -> Actions):
 #   FORGEJO_TOKEN   Forgejo token with write:repository (without it, the release is published on GitHub only)
@@ -74,6 +75,7 @@ jobs:
           {
             echo "VERSION=$VERSION"
             echo "PRERELEASE=$PRERELEASE"
+            echo "MAIN_ZIP=simpsons-recomp-$TAG-windows-x64.zip"
             echo "TOOLS_ZIP=simpsons-recomp-$TAG-windows-x64-tools.zip"
             echo "SOURCE_ZIP=simpsons-recomp-$TAG-source.zip"
           } >> "$GITHUB_ENV"
@@ -124,16 +126,25 @@ jobs:
           rsx_shader_tool.exe  decompiles RSX programs saved by simpsons --rsx-survey
 
           The game itself is not included and never will be: build it from your own copy with the source
-          ($SOURCE_ZIP or a git clone) and launcher.cmd -> First-time setup. See README.md.
+          ($MAIN_ZIP: open SimpsonsLauncher.exe -> First-time setup). See README.md.
           The tools need the Microsoft Visual C++ 2015-2022 x64 redistributable.
           EOF
           7z a -tzip "$TOOLS_ZIP" "$DIR" > /dev/null
           git archive --format=zip --prefix="simpsons-recomp-$TAG/" -o "$SOURCE_ZIP" "$TAG"
+          # The main package: the source with the launcher built, to unpack and double-click.
+          MAIN="main/simpsons-recomp-$TAG"
+          mkdir -p main
+          git archive --format=tar --prefix="simpsons-recomp-$TAG/" "$TAG" | tar -x -C main
+          cp SimpsonsLauncher.exe "$MAIN/"
+          (cd main && 7z a -tzip "../$MAIN_ZIP" "simpsons-recomp-$TAG" > /dev/null)
           # Nothing derived from the game may ever be in a release.
-          if 7z l "$TOOLS_ZIP" "$SOURCE_ZIP" | grep -iE '(^|[ /])(generated|game|data)/|\.elf$|EBOOT|simpsons\.exe'; then
-            echo "::error::A package contains game-derived files"; exit 1
-          fi
-          sha256sum "$TOOLS_ZIP" "$SOURCE_ZIP" | tee SHA256SUMS.txt
+          # (7z l takes one archive at a time: further names would only filter its listing.)
+          for z in "$MAIN_ZIP" "$TOOLS_ZIP" "$SOURCE_ZIP"; do
+            if 7z l "$z" | grep -iE '(^|[ /])(generated|game|data)/|\.elf$|EBOOT|simpsons\.exe'; then
+              echo "::error::$z contains game-derived files"; exit 1
+            fi
+          done
+          sha256sum "$MAIN_ZIP" "$TOOLS_ZIP" "$SOURCE_ZIP" | tee SHA256SUMS.txt
 
       - name: Release notes
         shell: bash
@@ -159,7 +170,7 @@ jobs:
             fi
             echo
             echo "---"
-            echo "The game is not included: build it from your own copy (README, launcher.cmd -> First-time setup)."
+            echo "**Download $MAIN_ZIP**, unpack it and open SimpsonsLauncher.exe. The game is not included: the launcher builds it from your own copy (First-time setup, see the README)."
             echo
             echo '```'
             cat SHA256SUMS.txt
@@ -179,7 +190,7 @@ jobs:
             gh release create "$TAG" --verify-tag --title "simpsons-recomp $TAG" --notes-file release-notes.md "${PRE[@]}"
           fi
           EXISTING=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          for f in "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
+          for f in "$MAIN_ZIP" "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
             if echo "$EXISTING" | grep -qxF "$f"; then echo "$f is already attached: not overwritten."; continue; fi
             gh release upload "$TAG" "$f"
             echo "Attached $f"
@@ -208,7 +219,7 @@ jobs:
           [ -n "$ID" ] && [ "$ID" != "null" ] || { echo "::error::Could not create the release on Forgejo"; exit 1; }
 
           EXISTING=$(curl -fsS -H "$AUTH" "$FORGEJO_API/releases/$ID/assets" | jq -r '.[].name')
-          for f in "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
+          for f in "$MAIN_ZIP" "$TOOLS_ZIP" "$SOURCE_ZIP" SHA256SUMS.txt; do
             if echo "$EXISTING" | grep -qxF "$f"; then echo "$f is already attached: not overwritten."; continue; fi
             curl -fsS -X POST -H "$AUTH" -F "attachment=@$f" "$FORGEJO_API/releases/$ID/assets?name=$f" > /dev/null
             echo "Attached $f"
@@ -220,6 +231,7 @@ jobs:
         with:
           name: simpsons-recomp-${{ env.TAG }}
           path: |
+            ${{ env.MAIN_ZIP }}
             ${{ env.TOOLS_ZIP }}
             ${{ env.SOURCE_ZIP }}
             SHA256SUMS.txt

@@ -36,3 +36,7 @@ __pycache__/
 
 # Writable data of the runtime (saves, caches)
 /data/
+
+# The launcher, built by launcher/build.cmd (scripts/build.ps1 runs it)
+/SimpsonsLauncher.exe
+/SimpsonsLauncher.exe.old
