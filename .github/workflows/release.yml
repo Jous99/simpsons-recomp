@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing tag to publish (for example v0.1)'
+        description: 'Existing tag to publish (for example v0.2.1; the v may be left out)'
         required: true
 
 permissions:
@@ -41,9 +41,20 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      # A tag typed by hand may lack the leading v (0.2.1 -> v0.2.1).
+      TAG: ${{ github.event.inputs.tag && (startsWith(github.event.inputs.tag, 'v') && github.event.inputs.tag || format('v{0}', github.event.inputs.tag)) || github.ref_name }}
 
     steps:
+      - name: Check that the tag exists
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            echo "::error::There is no tag $TAG. Create it first (git tag -a $TAG -m ... && git push origin $TAG); pushing a vX.Y tag also starts this workflow by itself."
+            exit 1
+          fi
+
       - name: Checkout (full history, for the changelog)
         uses: actions/checkout@v5
         with:

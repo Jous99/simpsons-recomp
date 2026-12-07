@@ -4,8 +4,12 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-07
 
+Less crackling sound, and the launcher can update itself.
+
+- Release workflow: run by hand, it accepts a tag without the v (`0.2.1`) and says so clearly when the tag
+  does not exist.
 - Sound: fewer crackles. When the game's SPU mixer is late it skips a 5 ms block (up to 25 a second in the
   menus); such a block is now filled in from its neighbours instead of played as silence.
 - Launcher: checks GitHub for a newer release when it opens and offers "Update to vX.Y", which updates the
