@@ -1,4 +1,5 @@
 # Game files and everything derived from them: never committed
+game/
 game_files/
 PS3_GAME/
 *.iso
