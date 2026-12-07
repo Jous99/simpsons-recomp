@@ -37,7 +37,7 @@ libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md)
 recompiler/        ppu-recomp (C++20) and its tests
 runtime/include/   PPU state and guest memory helpers used by the generated code
 runtime/src/       the runtime: memory, threads, LV2 system calls, system libraries (simpsons.exe)
-scripts/           build.ps1 (build), recompile.ps1 (run ppu-recomp on your EBOOT.elf)
+scripts/           launcher.ps1 (build and run menu), build.ps1 (build), recompile.ps1 (run ppu-recomp)
 tools/             research tools (Python, no dependencies)
 tests/             tests for the tools
 docs/              design and notes on this game
@@ -53,6 +53,19 @@ The runtime and the Android app are added as they are started; `docs/design.md` 
 Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* component, CMake 3.24+, Ninja and the
 [Vulkan SDK](https://vulkan.lunarg.com/) (its installer sets `VULKAN_SDK`; the build uses its headers, loader and
 shaderc).
+
+The quickest way is the launcher: double-click `launcher.cmd` (or run it from a console) for a menu that does the
+first-time setup (tools, recompiling your EBOOT.elf, building the game), rebuilds, runs the game and sets the run
+options. It also takes the action on the command line:
+
+```
+.\launcher.cmd                                   # menu
+.\launcher.cmd -Action Setup                     # first build: tools, recompile, game (several minutes)
+.\launcher.cmd -Action BuildRun                  # rebuild what changed, then run
+.\launcher.cmd -Action Run -Autopress 4 -Screenshots shots -ScreenshotEvery 300
+```
+
+The same steps by hand:
 
 ```
 .\scripts\build.cmd -Tests                  # ppu-recomp, recompiler and runtime tests (build\Release)
@@ -72,7 +85,7 @@ presses START and cross in turns. Input: an XInput controller, or the keyboard (
 X = circle, A = square, S = triangle). The window shows what the game draws, rendered with Vulkan; there is no
 sound yet. `--headless` runs without the window and `--screenshots <folder>` saves a PNG of every 60th flip;
 `--rsx-survey`, `--peek` and `--watch-write` are diagnostics (see [docs/design.md](docs/design.md)). The game
-plays its three logo movies and shows its front end menu. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
+plays its three logo movies, goes through its menus and into story mode (the first cinematic). Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even
