@@ -16,6 +16,12 @@ target_include_directories(ppu_runtime_headers INTERFACE runtime/include)
 
 add_subdirectory(recompiler)
 
+# Runtime pieces that can be tested without the game.
+add_executable(runtime_tests runtime/tests/runtime_tests.cpp runtime/src/psf.cpp)
+target_include_directories(runtime_tests PRIVATE runtime/src)
+target_compile_options(runtime_tests PRIVATE -Wall -Wextra)
+add_test(NAME runtime_tests COMMAND runtime_tests)
+
 if(SIMPSONS_GENERATED_DIR)
     file(GLOB generated_sources CONFIGURE_DEPENDS "${SIMPSONS_GENERATED_DIR}/*.cpp")
     add_library(ppu_generated STATIC ${generated_sources})
@@ -42,6 +48,8 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/hle_cell_audio.cpp
         runtime/src/hle_cell_pad.cpp
         runtime/src/hle_cell_game.cpp
+        runtime/src/hle_cell_save_data.cpp
+        runtime/src/psf.cpp
     )
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)

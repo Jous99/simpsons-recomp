@@ -25,5 +25,6 @@ void register_cell_gcm();
 void register_cell_audio();
 void register_cell_pad();
 void register_cell_game();
+void register_cell_save_data();
 
 }  // namespace rt

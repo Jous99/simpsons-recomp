@@ -127,6 +127,7 @@ void hle_init() {
     register_cell_audio();
     register_cell_pad();
     register_cell_game();
+    register_cell_save_data();
     log("%zu system functions implemented", g_functions.size());
 }
 

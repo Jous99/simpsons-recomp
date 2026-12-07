@@ -226,6 +226,8 @@ thread per PPU thread.
 | `hle_cell_audio.cpp` | Audio ports consumed at 48 kHz in 256-sample blocks, with notification events; no sound output yet |
 | `hle_cell_pad.cpp` | One DualShock 3 from XInput or the keyboard |
 | `hle_cell_game.cpp` | Game data check (calls the game's callback) |
+| `hle_cell_save_data.cpp` | Save games: list, fixed and auto save/load with the game's list, fixed, stat and file callbacks. Saves go to `data/dev_hdd0/home/00000001/savedata/<folder>/`, written to a working folder and then swapped in. No dialogs yet: the focused save (or the new one the game offers) is chosen and confirmations are answered yes; the delete dialog is cancelled |
+| `psf.cpp` | PARAM.SFO files in the PS3 format. Values read from a file are written back byte for byte, so RPCS3 saves can be copied in and out; checked on 15 RPCS3 saves (`runtime_tests <files>`) |
 | `hle_misc.cpp` | Video mode (720p), system settings, clock, `cellSync` mutex, "offline" answers for the network and NP |
 
 Host functions that the guest calls through a function descriptor (callbacks the system gives the game) get
@@ -249,6 +251,9 @@ end's strings and music stream, and runs its front end loop at 60 flips per seco
 - The game manages its own command buffer ring and installs its own callback; it waits on the control
   register's `ref` value, so the RSX side has to carry out `SET_REFERENCE` and semaphores, not only move `get`.
 - The game data check must call the game's callback; without it the game never leaves the start-up screen.
+- With save data in place the game looks at its four save slots (`BLES00142-SIMPSONS_SLOT1` to `4`), finds them
+  empty and goes on to the intro movie (`movies/en/ealogo.vp6`).
 
-Next: `cellSaveData` (the game retries `cellSaveDataAutoSave2` in a loop), the SPU thread groups (created and
-started but not run: milestone 5) and a window with the RSX output (milestone 6).
+It now waits on its video decoder, which runs on the SPUs. Next: the SPU thread groups (created and started but
+not run: milestone 5) and a window with the RSX output (milestone 6). Writing an actual save has not been
+exercised yet; it needs the game to reach gameplay.
