@@ -122,7 +122,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
 6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Done: command processor,
    program decompilers and a Vulkan 1.1 renderer; the logo movies and the front end menu are drawn (section 7).*
 7. **Android.** Same runtime built with the NDK; first frame on the Thor.
-8. **Performance**: SPU recompilation, shader cache, frame pacing.
+8. **Performance**: SPU recompilation, shader cache, frame pacing. *Frame pacing done and the profiler in place
+   (section 8); SPU recompilation is next.*
 
 Write progress in `docs/` (what runs, where it stops, what was fixed), so every step can be reproduced.
 
@@ -262,6 +263,9 @@ code addresses from `0x1000` up; `ppu::call_indirect` sends those to the host.
   pointer first); give it several times for several areas.
 - `--watch-write <address>` puts a hardware write breakpoint (debug register 0) on 4 bytes of guest memory in
   every PPU thread and prints the host call stack, with guest functions, of each write (the first 400).
+- `--profile <seconds>` samples every host thread about once a millisecond and prints, every `<seconds>`, each
+  thread's CPU use and the functions it was found in (guest functions with their hottest guest instruction),
+  plus the program counter of SPU threads. Section 8 shows what it found.
 
 ### Where it stands on BLES00142
 
@@ -373,3 +377,32 @@ pad. `hle_cell_pad.cpp` does the same (the first `cellPadGetInfo` after `cellPad
 one reports the pad with `ASSIGN_CHANGES`); reporting it at once left player 1 without a controller ("please
 reconnect your controller"). With `--autopress 4` the game now goes through the menus into story mode and plays
 the first cinematic (`loc_igc01.vp6`, "Land of Chocolate").
+
+## 8. Performance
+
+The game caps itself at 30 frames per second. Its frame limiter (`sub_003F75E4`) reads the time base and,
+until the frame time is up, calls `sys_timer_usleep` with 0.5 ms (about 1000 calls a second). The runtime used
+to turn that into `Sleep(1)`, which lasts 1 to 2 ms even with `timeBeginPeriod(1)`: the limiter overshot,
+the flip missed its 60 Hz slot, and the rate wandered between 21 and 30 flips per second from run to run. A
+high-resolution waitable timer (`rt::sleep_us`, also used for flip pacing and the audio clock) holds it at 29.9
+through the menus, the first cinematic and the start of story mode (three runs of 70 s, one of 330 s).
+
+Where the CPU goes, from `--profile` (menus and the first cinematic):
+
+- The PPU threads use little: `main` 3–10 % of a core, `rsx` 3–10 %, the rest less.
+- The SPUs are the expensive part. `SPU_KERNEL_0` runs a full core and `SPU_KERNEL_3` (the video decoder's
+  group) 50–98 %; `SPU_KERNEL_1` and `_2` stay idle. That is the game's choice, not a missed wake-up: its job
+  dispatcher (`sub_009AC76C`, called from `RWAC Dac` and others) wakes one idle kernel per job from a bit mask
+  with `sys_spu_thread_write_snr`, and kernel 0 is free often enough to take nearly all of them (about 160 a
+  second). Kernel 0's work is real computation (lock-line atomics are about 2000 a second); its single hottest
+  loop, at LS `0x13f0`, is a 1 KB local-store copy.
+- The interpreter runs about 165 million SPU instructions a second per thread. Dispatch uses computed gotos
+  (each handler inlined at its own label, with its own jump to the next one), about 7 % faster than a call
+  through the decode table.
+
+There is headroom on the PC: the SPU work fits in real time now. The Snapdragon 8 Gen 2's cores are slower and
+the same interpreter will not keep up there, so the next performance step is an SPU recompiler built the way
+ppu-recomp is: the kernel and its job modules are loaded into local store by DMA at run time, so the runtime
+records each piece of SPU code it runs (by a hash of its bytes and its LS address), a tool turns the recorded
+code into C++ ahead of time, and the runtime runs the compiled version when the hash matches, falling back to
+the interpreter otherwise. `sleep_us` also needs a POSIX version (`clock_nanosleep`) for Android.

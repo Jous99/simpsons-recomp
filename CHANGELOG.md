@@ -4,6 +4,13 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
+## [Unreleased]
+
+- Frame rate: the game now holds its 30 frames per second on the PC (it wandered between 21 and 30). Its frame
+  limiter sleeps 0.5 ms at a time, and those sleeps lasted 1–2 ms; `sys_timer_usleep`, flip pacing and the
+  audio clock now use a high-resolution timer.
+- SPU interpreter: threaded dispatch (computed gotos), about 7 % faster.
+
 ## [0.1] - 2026-12-07
 
 First release. On Windows, the recompiled game boots, plays its logo movies, goes through its menus and into story

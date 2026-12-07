@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <filesystem>
@@ -94,6 +95,11 @@ uint64_t current_thread_id();
 const char* current_thread_name();
 // Names the calling host thread in the log when it is not a PPU thread (SPU threads, system services).
 void set_host_thread_name(const std::string& name);
+// Sleeps with sub-millisecond accuracy (a high-resolution waitable timer): Sleep() and std::this_thread sleeps
+// round up to the 1 ms timer tick and often last 1-2 ms, which breaks the game's frame limiter (it sleeps 0.5 ms
+// at a time until the frame time is up).
+void sleep_us(uint64_t microseconds);
+void sleep_until(std::chrono::steady_clock::time_point when);
 // Allocates and initialises a TLS block for a new thread; returns the value for r13.
 uint64_t setup_tls();
 

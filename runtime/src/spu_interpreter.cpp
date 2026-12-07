@@ -55,7 +55,8 @@ inline u128 rotl128(u128 v, unsigned n) { n &= 127; return n ? (v << n) | (v >> 
 #define RT4 t.gpr[f_rt4(op)]
 
 // Element-wise helpers: `expr` sees a, b (and c) and the index i.
-#define OP(name) int name(Thread& t, uint32_t op)
+// Handlers are inlined into run(), which dispatches with computed gotos (see there).
+#define OP(name) [[gnu::always_inline]] inline int name(Thread& t, uint32_t op)
 #define WORDS(expr)                                \
     {                                              \
         const Reg a = RA, b = RB;                  \
@@ -665,8 +666,34 @@ struct Entry {
     Handler fn;
 };
 
+// Every handler, in the order of run()'s labels.
+#define SPU_HANDLERS(X) \
+    X(UNK) X(STOP) X(NOP) X(MFSPR) X(RDCH) X(RCHCNT) X(SF) X(OR) X(BG) X(SFH) X(NOR) X(ABSDB) X(ROT) X(ROTM) \
+    X(ROTMA) X(SHL) X(ROTH) X(ROTHM) X(ROTMAH) X(SHLH) X(ROTI) X(ROTMI) X(ROTMAI) X(SHLI) X(ROTHI) X(ROTHMI) \
+    X(ROTMAHI) X(SHLHI) X(A) X(AND) X(CG) X(AH) X(NAND) X(AVGB) X(WRCH) X(BIZ) X(BINZ) X(BIHZ) X(BIHNZ) \
+    X(STOPD) X(STQX) X(BI) X(BISL) X(IRET) X(BISLED) X(GB) X(GBH) X(GBB) X(FSM) X(FSMH) X(FSMB) X(FREST) \
+    X(FRSQEST) X(LQX) X(ROTQBYBI) X(ROTQMBYBI) X(SHLQBYBI) X(CBX) X(CHX) X(CWX) X(CDX) X(ROTQBI) X(ROTQMBI) \
+    X(SHLQBI) X(ROTQBY) X(ROTQMBY) X(SHLQBY) X(ORX) X(CBD) X(CHD) X(CWD) X(CDD) X(ROTQBII) X(ROTQMBII) \
+    X(SHLQBII) X(ROTQBYI) X(ROTQMBYI) X(SHLQBYI) X(CGT) X(XOR) X(CGTH) X(EQV) X(CGTB) X(SUMB) X(HGT) X(CLZ) \
+    X(XSWD) X(XSHW) X(CNTB) X(XSBH) X(CLGT) X(ANDC) X(FCGT) X(DFCGT) X(FA) X(FS) X(FM) X(CLGTH) X(ORC) X(FCMGT) \
+    X(DFCMGT) X(DFA) X(DFS) X(DFM) X(CLGTB) X(HLGT) X(DFMA) X(DFMS) X(DFNMS) X(DFNMA) X(CEQ) X(MPYHHU) X(ADDX) \
+    X(SFX) X(CGX) X(BGX) X(MPYHHA) X(MPYHHAU) X(FSCRRD) X(FESD) X(FRDS) X(FSCRWR) X(DFTSV) X(FCEQ) X(DFCEQ) \
+    X(MPY) X(MPYH) X(MPYHH) X(MPYS) X(CEQH) X(FCMEQ) X(DFCMEQ) X(MPYU) X(CEQB) X(FI) X(HEQ) X(CFLTS) X(CFLTU) \
+    X(CSFLT) X(CUFLT) X(BRZ) X(STQA) X(BRNZ) X(BRHZ) X(BRHNZ) X(STQR) X(BRA) X(LQA) X(BRASL) X(BR) X(FSMBI) \
+    X(BRSL) X(LQR) X(IL) X(ILHU) X(ILH) X(IOHL) X(ORI) X(ORHI) X(ORBI) X(SFI) X(SFHI) X(ANDI) X(ANDHI) X(ANDBI) \
+    X(AI) X(AHI) X(STQD) X(LQD) X(XORI) X(XORHI) X(XORBI) X(CGTI) X(CGTHI) X(CGTBI) X(HGTI) X(CLGTI) X(CLGTHI) \
+    X(CLGTBI) X(HLGTI) X(MPYI) X(MPYUI) X(CEQI) X(CEQHI) X(CEQBI) X(HEQI) X(ILA) X(SELB) X(SHUFB) X(MPYA) \
+    X(FNMS) X(FMA) X(FMS)
+
+#define SPU_HANDLER_PTR(name) name,
+const Handler kHandlers[] = {SPU_HANDLERS(SPU_HANDLER_PTR)};
+#undef SPU_HANDLER_PTR
+constexpr size_t kHandlerCount = sizeof(kHandlers) / sizeof(kHandlers[0]);
+static_assert(kHandlerCount < 256);
+
 struct Table {
     Handler table[2048];
+    uint8_t index[2048];  // position of table[i] in kHandlers
     Table() {
         const Entry entries[] = {
             {0, 0x0, STOP}, {0, 0x1, NOP}, {0, 0x2, NOP}, {0, 0x3, NOP}, {0, 0xc, MFSPR}, {0, 0xd, RDCH},
@@ -712,6 +739,8 @@ struct Table {
         for (auto& h : table) h = UNK;
         for (const auto& e : entries)
             for (uint32_t i = 0; i < (1u << e.magn); i++) table[e.value << e.magn | i] = e.fn;
+        for (uint32_t i = 0; i < 2048; i++)
+            index[i] = static_cast<uint8_t>(std::find(kHandlers, kHandlers + kHandlerCount, table[i]) - kHandlers);
     }
 };
 
@@ -719,19 +748,37 @@ const Table g_table;
 
 }  // namespace
 
+// Threaded dispatch: each handler is inlined at its own label and ends with its own indirect jump to the next
+// instruction's label, which the host branch predictor learns per handler (a single shared call site mispredicts
+// far more often). Labels as values are a GNU extension that Clang and GCC both support.
 void run(Thread& t) {
+#define SPU_HANDLER_LABEL(name) &&L_##name,
+    static void* const labels[] = {SPU_HANDLERS(SPU_HANDLER_LABEL)};
+#undef SPU_HANDLER_LABEL
+    const uint8_t* const index = g_table.index;
     uint32_t budget = 0;
-    for (;;) {
-        uint32_t op = t.ls32(t.pc);
-        int r = g_table.table[op >> 21](t, op);
-        if (r == kNext) t.pc = (t.pc + 4) & 0x3fffc;
-        else if (r == kStop) return;
-        if (++budget == 0x10000) {
-            budget = 0;
-            t.executed += 0x10000;
-            if (t.stop) return;
-        }
+    uint32_t op;
+#define SPU_DISPATCH()                                \
+    do {                                              \
+        if (++budget == 0x10000) [[unlikely]] {       \
+            budget = 0;                               \
+            t.executed += 0x10000;                    \
+            if (t.stop) return;                       \
+        }                                             \
+        op = t.ls32(t.pc);                            \
+        goto* labels[index[op >> 21]];                \
+    } while (0)
+#define SPU_HANDLER_CASE(name)                                   \
+    L_##name : {                                                 \
+        int r = name(t, op);                                     \
+        if (r == kNext) [[likely]] t.pc = (t.pc + 4) & 0x3fffc;  \
+        else if (r == kStop) return;                             \
+        SPU_DISPATCH();                                          \
     }
+    SPU_DISPATCH();
+    SPU_HANDLERS(SPU_HANDLER_CASE)
+#undef SPU_HANDLER_CASE
+#undef SPU_DISPATCH
 }
 
 }  // namespace spu

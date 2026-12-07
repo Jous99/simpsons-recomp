@@ -49,7 +49,7 @@ void audio_thread() {
     const auto period = std::chrono::nanoseconds(1'000'000'000LL * kBlockSamples / 48000);
     auto next = clock::now() + period;
     while (g_audio.running) {
-        std::this_thread::sleep_until(next);
+        sleep_until(next);
         next += period;
         std::vector<uint64_t> keys;
         {

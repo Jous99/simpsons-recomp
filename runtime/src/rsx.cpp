@@ -242,7 +242,7 @@ void flip(uint32_t id) {
     using clock = std::chrono::steady_clock;
     constexpr auto kFrame = std::chrono::microseconds(16667);
     auto now = clock::now();
-    if (g.next_vblank > now) std::this_thread::sleep_until(g.next_vblank);
+    if (g.next_vblank > now) rt::sleep_until(g.next_vblank);
     g.next_vblank = std::max(g.next_vblank, now) + kFrame;
 
     uint64_t n = ++g.flips;

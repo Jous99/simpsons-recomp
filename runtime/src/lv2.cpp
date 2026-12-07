@@ -125,6 +125,34 @@ constexpr uint32_t kUserMemoryTotal = 0x0D500000;  // what a game sees on a reta
 
 }  // namespace
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+void sleep_us(uint64_t us) {
+    if (us == 0) {
+        SwitchToThread();
+        return;
+    }
+    // One timer per thread, made on first use (Windows 10 1803+; plain Sleep before that).
+    thread_local HANDLE timer =
+        CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -static_cast<LONGLONG>(us * 10);  // relative, in 100 ns units
+        if (SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0)) {
+            WaitForSingleObject(timer, INFINITE);
+            return;
+        }
+    }
+    Sleep(static_cast<DWORD>((us + 999) / 1000));
+}
+
+void sleep_until(std::chrono::steady_clock::time_point when) {
+    auto now = std::chrono::steady_clock::now();
+    if (when > now) sleep_us(std::chrono::duration_cast<std::chrono::microseconds>(when - now).count() + 1);
+}
+
 bool event_queue_send_by_key(uint64_t key, uint64_t source, uint64_t d1, uint64_t d2, uint64_t d3) {
     std::lock_guard lock(g_sync);
     for (auto& [id, obj] : g_objects) {
@@ -459,7 +487,7 @@ void lv2_syscall(ppu::Context& ctx) {
     }
 
     // --- Time ---
-    case 141: Sleep(static_cast<DWORD>((ctx.r[3] + 999) / 1000)); result(CELL_OK); return;  // sys_timer_usleep
+    case 141: sleep_us(ctx.r[3]); result(CELL_OK); return;  // sys_timer_usleep
     case 142: Sleep(static_cast<DWORD>(ctx.r[3] * 1000)); result(CELL_OK); return;           // sys_timer_sleep
     case 144:  // sys_time_get_timezone(s32* timezone, s32* summertime)
         ppu::write32(arg32(ctx, 0), 0);
