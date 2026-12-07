@@ -48,6 +48,8 @@ struct Port {
     uint32_t channels = 0, blocks = 0;
     uint32_t address = 0;  // the ring buffer: blocks x 256 samples x channels floats
     float level = 1.0f;
+    bool playing = false;  // the last block consumed held sound
+    std::vector<float> last;  // that block, host floats (for filling in skipped blocks)
 };
 
 struct Audio {
@@ -72,6 +74,26 @@ float be_float(const uint8_t* p) {
     return f;
 }
 
+bool all_zero(const uint8_t* p, uint32_t bytes) {
+    for (uint32_t i = 0; i < bytes; i += 8) {
+        uint64_t v;
+        std::memcpy(&v, p + i, 8);
+        if (v) return false;
+    }
+    return true;
+}
+
+// The game mixes each block on the SPU a few blocks ahead of the read index, at a position it takes from the read
+// index when the job runs. When the SPU interpreter is late, the next job lands one position further on and the
+// block in between is never written: the game skips it. Played as is, that is a 5 ms hole, about 25 a second in
+// the menus, and the music crackles. Such a block (empty, between two with sound) is filled in instead: the
+// previous block played backwards, cross-faded into the next block played backwards, which joins both ends
+// without a jump. The real fix is a faster SPU (docs/design.md section 8).
+struct Concealment {
+    uint32_t blocks = 0, filled = 0;
+    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+} g_conceal;
+
 // Consumes one block of every running port: mixes it into `out` (256 frames of 7.1), clears it, advances the read
 // indexes and notifies the game.
 void consume_block(float* out) {
@@ -85,10 +107,33 @@ void consume_block(float* out) {
             uint32_t index_addr = g_audio.indexes + 8 * i;
             uint64_t index = ppu::read64(index_addr);
             uint8_t* block = ppu::host(p.address + static_cast<uint32_t>(index) * block_bytes(p));
+            const uint32_t n = kBlockSamples * p.channels;
+            if (p.last.size() != n) p.last.assign(n, 0.0f);
+            g_conceal.blocks++;
+            if (!all_zero(block, block_bytes(p))) {
+                for (uint32_t k = 0; k < n; k++) p.last[k] = be_float(block + 4 * k);
+                p.playing = true;
+            } else {
+                const uint8_t* next = ppu::host(p.address + static_cast<uint32_t>((index + 1) % p.blocks) * block_bytes(p));
+                if (p.playing && !all_zero(next, block_bytes(p))) {
+                    std::vector<float> fill(n);
+                    for (uint32_t s = 0; s < kBlockSamples; s++) {
+                        float w = (s + 0.5f) / kBlockSamples;
+                        uint32_t m = kBlockSamples - 1 - s;
+                        for (uint32_t c = 0; c < p.channels; c++)
+                            fill[s * p.channels + c] = (1.0f - w) * p.last[m * p.channels + c] +
+                                                       w * be_float(next + 4 * (m * p.channels + c));
+                    }
+                    p.last = std::move(fill);
+                    g_conceal.filled++;
+                } else {
+                    std::fill(p.last.begin(), p.last.end(), 0.0f);
+                    p.playing = false;
+                }
+            }
             float gain = p.level;
             for (uint32_t s = 0; s < kBlockSamples; s++)
-                for (uint32_t c = 0; c < p.channels; c++)
-                    out[s * kChannels + c] += gain * be_float(block + 4 * (s * p.channels + c));
+                for (uint32_t c = 0; c < p.channels; c++) out[s * kChannels + c] += gain * p.last[s * p.channels + c];
             // The block just played is cleared, as the system does, so a stalled game falls silent.
             std::memset(block, 0, block_bytes(p));
             ppu::write64(index_addr, (index + 1) % p.blocks);
@@ -96,6 +141,13 @@ void consume_block(float* out) {
         keys = g_audio.keys;
     }
     for (uint64_t key : keys) event_queue_send_by_key(key, 0, 0, 0, 0);
+    auto now = std::chrono::steady_clock::now();
+    if (now - g_conceal.since >= std::chrono::seconds(10)) {
+        if (g_conceal.filled)
+            log("audio: filled in %u of %u blocks the game skipped (its SPU mixer was late)", g_conceal.filled,
+                g_conceal.blocks);
+        g_conceal = Concealment{};
+    }
 }
 
 // 7.1 -> stereo, for the WAV dump and for devices that refuse 7.1.

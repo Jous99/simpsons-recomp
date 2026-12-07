@@ -6,6 +6,8 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Sound: fewer crackles. When the game's SPU mixer is late it skips a 5 ms block (up to 25 a second in the
+  menus); such a block is now filled in from its neighbours instead of played as silence.
 - Launcher: checks GitHub for a newer release when it opens and offers "Update to vX.Y", which updates the
   source (git fast-forward, or the release's source zip checked against `SHA256SUMS.txt`) and rebuilds the game;
   `launcher.cmd -Action Update` from a console. Game files, saves and settings are kept.

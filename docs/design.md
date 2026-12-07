@@ -429,3 +429,12 @@ it saturate, and `frest` of zero gives the largest value, which times zero is ze
 give NaN, which stayed in the mixer's filter state. `spu_interpreter.cpp` now does `fa`, `fs`, `fm`, `fma`, `fms`
 and `fnms` the SPU's way (in double precision when an operand or the host result has exponent 255; the usual
 case keeps the host path), and the music plays.
+
+The music then crackled. The game mixes each block a few positions ahead of the read index, taking the position
+from the read index when its SPU job runs; when the job is late (the interpreted SPU is roughly 15 times slower
+than the real one, and kernel 0 is busy), the next job lands one position further and the block in between is
+never written. Waiting for it does not help: it never comes. In the menus 5-15 % of the blocks were such single
+5 ms holes. A skipped block (empty, between two with sound) is now filled with the previous block played
+backwards, cross-faded into the next one played backwards, so both ends join without a jump; the log counts
+them every 10 seconds. The jumps at block edges are now about as large as those inside the music (99th
+percentile 852 against 620, from 3453). A faster SPU is the real fix.
