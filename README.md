@@ -22,7 +22,7 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | Piece | What it does | Status |
 |---|---|---|
 | Inspector | Lists segments, imported libraries/functions and embedded SPU programs of the game's ELF | `tools/` (done) |
-| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | planned |
+| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: integer, branch, CR, load/store and switch tables done (96.5% of the game's instructions); FPU and VMX next |
 | SPU | Runs the embedded SPU programs: interpreter first, recompiled later | planned |
 | HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | planned |
 | RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | planned |
@@ -34,13 +34,30 @@ libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md)
 ## Layout
 
 ```
-tools/   research tools (Python, no dependencies)
-tests/   tests for the tools
-docs/    design and notes on this game
+recompiler/        ppu-recomp (C++20) and its tests
+runtime/include/   PPU state and guest memory helpers used by the generated code
+scripts/           build.ps1 (build), recompile.ps1 (run ppu-recomp on your EBOOT.elf)
+tools/             research tools (Python, no dependencies)
+tests/             tests for the tools
+docs/              design and notes on this game
+game/              your copy of the game (ignored by git)
+generated/         output of ppu-recomp (ignored by git)
 ```
 
-The C++ recompiler, runtime and Android app are added as they are started; `docs/design.md` describes where
-each one goes.
+The runtime and the Android app are added as they are started; `docs/design.md` describes where each one goes.
+
+## Building (Windows)
+
+Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* component, CMake 3.24+ and Ninja.
+
+```
+.\scripts\build.ps1 -Tests                  # ppu-recomp and its tests (build\Release)
+.\scripts\recompile.ps1                     # game\...\USRDIR\EBOOT.elf -> generated\ and generated\report.txt
+.\scripts\build.ps1 -Generated -Jobs 8      # also compile the generated code (ppu_generated.lib)
+```
+
+`report.txt` lists the functions found, how many instructions are translated and, by kind, what is not
+translated yet. The generated code is about 210 MB of C++ and compiles in about a minute on 16 threads.
 
 ## Getting the source
 

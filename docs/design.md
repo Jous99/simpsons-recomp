@@ -110,7 +110,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    imported libraries and function count, the SPU programs and the SDK version in section 0. This sizes the
    HLE and SPU work.
 2. **Recompiler, first pass.** Function discovery and the integer/branch/load-store subset. Every unknown
-   instruction becomes a call to a trap that logs its address, so the output always compiles.
+   instruction becomes a call to a trap that logs its address, so the output always compiles. *Done, see
+   section 5.*
 3. **Boot on Windows.** Runtime with memory, PPU threads, LV2 syscalls and stubs for every imported function.
    Goal: reach `main` and log the first calls into the system libraries.
 4. **VMX and FPU** coverage, checked against an interpreter on the same inputs.
@@ -138,3 +139,54 @@ These notes back `tools/ps3_elf_inspect.py`.
   `67 59 65 99 04 25 04 90 56 64 27 49 94 89 74 1A`. `sys_process_exit` → `0xE6F2C1E7`.
 - Embedded SPU programs are ELF32, big-endian, `e_machine` 23 (`EM_SPU`), stored inside the PPU file's data.
 - A file starting with `SCE\0` is still a signed `SELF` container; the tools need the decrypted ELF.
+
+## 5. Recompiler (milestone 2)
+
+`ppu-recomp <EBOOT.elf> <dir>` writes `functions.h`, `ppu_NNN.cpp` (2000 functions per file),
+`function_table.cpp` and `report.txt`. Every guest function becomes `void sub_XXXXXXXX(ppu::Context&)`; the
+helpers it calls are in `runtime/include/ppu/context.h`.
+
+**Function discovery.** Starts come from the `.opd` descriptors, the targets of `bl` and the import
+trampolines. A function runs until the next start or the end of its code section. Falling off the end calls
+the next function (that is what the guest does).
+
+**Control flow.**
+
+| Guest | C++ |
+|---|---|
+| `b`/`bc` inside the function | `goto loc_X` |
+| `b` to another function | tail call: `sub_X(ctx); return;` |
+| `bl` | `ctx.lr = next; sub_X(ctx);` (the host stack holds the return) |
+| `bl next` (reads its own address) | `ctx.lr = next;` |
+| `blr` | `return;` |
+| `bctrl`, `blrl` | `ppu::call_indirect(ctx, target)` through the function table |
+| `bctr` followed by a switch table | `switch (ctr) { case ...: goto loc_X; }` |
+| other `bctr` | `ppu::call_indirect(ctx, ctr); return;` |
+| import trampoline | `ppu::hle_call(ctx, NID)` |
+
+**Switch tables.** The compiler places them right after the `bctr`: one offset per case, relative to the start
+of the table. A table is accepted only if every target is inside the function, after the table and 4-byte
+aligned; its words are then data, not instructions.
+
+**Semantics** follow 64-bit mode on the Cell PPU: effective addresses are truncated to 32 bits, 32-bit rotates
+see the low word duplicated in both halves, `divw`/`divwu` by zero give 0, and `lwarx`/`stwcx.` are a
+compare-and-swap against the value read. The overflow-recording forms (`addo` etc.) are not translated yet.
+
+### First run on BLES00142
+
+| | |
+|---|---|
+| Functions | 41,249 (39,257 from `.opd`, 1,992 more from calls); 180 import trampolines |
+| Instructions | 2,716,348 |
+| Translated | 2,622,454 (96.54%) |
+| Switch tables | 508 recovered (7,283 table words) |
+| Other indirect jumps | 62 |
+| Unresolved branches | 0 |
+| Recompile time | about 5 s |
+| Generated C++ | about 210 MB in 21 files; compiles with no errors in about 1 minute (16 threads, -O3) |
+
+What is left is the FPU and VMX work of milestone 4. The largest groups: `lvx`/`stvx` (23,873), `fcmpu`
+(8,466), `fmuls` (8,113), `fsubs` (6,477), `vmaddfp` (5,739), `fmr` (5,228), `fmadds` (4,665), `fadds` (3,578),
+`vspltw` (3,214), `vaddfp` (2,736). The full list is in `generated/report.txt`.
+
+Before milestone 3 the remaining 62 indirect jumps need a look: some may be switch tables with another layout.
