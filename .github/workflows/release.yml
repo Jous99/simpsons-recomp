@@ -45,7 +45,7 @@ jobs:
 
     steps:
       - name: Checkout (full history, for the changelog)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
@@ -205,7 +205,7 @@ jobs:
           echo "Forgejo: $FORGEJO_WEB/releases/tag/$TAG"
 
       - name: Keep the packages as an artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: simpsons-recomp-${{ env.TAG }}
           path: |
