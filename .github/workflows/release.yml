@@ -138,9 +138,10 @@ jobs:
           cp SimpsonsLauncher.exe "$MAIN/"
           (cd main && 7z a -tzip "../$MAIN_ZIP" "simpsons-recomp-$TAG" > /dev/null)
           # Nothing derived from the game may ever be in a release.
-          # (7z l takes one archive at a time: further names would only filter its listing.)
+          # (7z l takes one archive at a time: further names would only filter its listing. On Windows it lists
+          # paths with backslashes.)
           for z in "$MAIN_ZIP" "$TOOLS_ZIP" "$SOURCE_ZIP"; do
-            if 7z l "$z" | grep -iE '(^|[ /])(generated|game|data)/|\.elf$|EBOOT|simpsons\.exe'; then
+            if 7z l "$z" | grep -iE '(^|[ /\])(generated|game|data)[/\]|\.elf$|EBOOT|simpsons\.exe'; then
               echo "::error::$z contains game-derived files"; exit 1
             fi
           done

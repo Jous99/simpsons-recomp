@@ -11,7 +11,8 @@ it publishes into the release notes.
   `simpsons-recomp-vX.Y-windows-x64.zip` with it ready to open; in a git clone `launcher.cmd` builds it once,
   and every build of the tools rebuilds it (it replaces itself even while open).
 - Release workflow: the check that no package holds game-derived files now looks inside every package (it only
-  listed the first one).
+  listed the first one) and understands the backslashes 7-Zip prints on Windows (it would have missed a
+  `generated\` or `game\` folder).
 
 ## [0.2.1] - 2026-12-07
 
