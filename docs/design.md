@@ -400,12 +400,43 @@ Where the CPU goes, from `--profile` (menus and the first cinematic):
   (each handler inlined at its own label, with its own jump to the next one), about 7 % faster than a call
   through the decode table.
 
-There is headroom on the PC: the SPU work fits in real time now. The Snapdragon 8 Gen 2's cores are slower and
-the same interpreter will not keep up there, so the next performance step is an SPU recompiler built the way
-ppu-recomp is: the kernel and its job modules are loaded into local store by DMA at run time, so the runtime
-records each piece of SPU code it runs (by a hash of its bytes and its LS address), a tool turns the recorded
-code into C++ ahead of time, and the runtime runs the compiled version when the hash matches, falling back to
-the interpreter otherwise. `sleep_us` also needs a POSIX version (`clock_nanosleep`) for Android.
+### SPU recompiler
+
+The kernel and its job modules are loaded into local store by DMA at run time, so SPU code is identified by
+its contents, not by a file. The pieces:
+
+- **Recording** (`runtime/src/spu_recompiled.cpp`, `spu_analysis.cpp`). Whenever the interpreter is about to
+  run code at an address with no compiled code for it, the runtime finds the *region* there (everything
+  reachable by falling through, direct branches and returns from calls; call targets and indirect branches
+  end it) and appends it to `data/spu_cache/records.bin`: entry, FNV-1a hash of every (address, word) pair,
+  and the words. Each (entry, hash) is written once. `SIMPSONS_SPU_RECORD=0` turns recording off.
+- **spu-recomp** (`recompiler/src/spu_recomp.cpp`) reads the records. A region whose instructions all appear,
+  identical, in a larger region becomes another entry of that region's *unit*; each unit becomes one C++
+  function that calls the interpreter's handlers (`spu_ops.h`, shared, so the float semantics are the same)
+  with the instruction word as a constant, and turns direct branches inside the unit into `goto`s. A
+  `switch` on `t.pc` enters it and takes indirect branches that land inside it. The build runs it on every
+  change of the records and compiles the output (`build/<config>/spu_units/`, game-derived, never
+  committed) into the game.
+- **Dispatcher** (`spu::run`). Per thread and per address it caches what to run: a unit, or the interpreter
+  (which then stops at the first taken branch so the dispatcher can look again). A unit is used only after
+  its words were compared with the local store. The 128-byte granules a cached answer relies on are marked;
+  a store, DMA get or lock-line load into a marked granule makes compiled code return and the dispatcher
+  forget every answer that depended on it. Writes from other threads (the PPU, LV2) make it forget
+  everything. `SIMPSONS_SPU_INTERPRETER=1` runs the plain interpreter, for comparisons.
+
+The units compile in about a minute (16 files). From one 130 s run (menus, the first cinematic, the start of
+story mode): 2896 regions, 438 units, 97,500 instructions. On the next run, with the same input:
+
+| | interpreter | compiled |
+|---|---|---|
+| `SPU_KERNEL_0`, instructions in 130 s | 6.4 billion | 22.8 billion |
+| sound blocks filled in per 10 s (of ~1875) | 110–560 | 1–157, mostly 1–2 |
+| video decoder threads (`SPU_KERNEL_3`) | 3,046,740,849 instructions | the same count |
+
+The identical instruction count of the deterministic video decoder threads is the check that compiled and
+interpreted code do the same thing. Code the records do not cover (a level not played yet) runs on the
+interpreter and is recorded; the next build compiles it. `sleep_us` still needs a POSIX version
+(`clock_nanosleep`) for Android.
 
 ## 9. Sound
 

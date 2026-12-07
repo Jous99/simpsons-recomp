@@ -48,6 +48,10 @@ union alignas(16) Reg {
 };
 
 struct Group;
+struct CodeState;  // the dispatcher's view of the local store (spu_recompiled.cpp)
+
+constexpr uint32_t kGranule = 128;  // unit of local store write tracking
+constexpr uint32_t kGranules = kLocalStoreSize / kGranule;
 
 // A segment of an SPU image (sys_spu_segment): what to put in the local store when the group starts.
 struct Segment {
@@ -117,6 +121,19 @@ struct Thread {
     // Run state.
     std::thread host;
     std::atomic<uint64_t> executed{0};    // instructions run (updated every 64K)
+    uint64_t icount = 0;                  // instructions run since `executed` was last updated
+
+    // Recompiled code (spu_recompiled.cpp). code_mark[g] is non-zero when the dispatcher relies on the contents
+    // of granule g (compiled code it checked, or code it recorded); a write there sets code_dirty and queues g,
+    // and the dispatcher forgets what depended on it before it runs anything else. Other threads that write this
+    // local store (the PPU, DMA from another SPU) set foreign_write instead, which makes it forget everything.
+    uint8_t code_mark[kGranules] = {};
+    bool code_dirty = false;
+    std::vector<uint32_t> dirty_granules;
+    std::atomic<bool> foreign_write{false};
+    uint32_t slice = 0;  // taken branches left in compiled code before it returns to the dispatcher
+    struct CodeStateDeleter { void operator()(CodeState* c) const; };
+    std::unique_ptr<CodeState, CodeStateDeleter> code;
     std::atomic<int32_t> waiting_on{-1};
     std::atomic<uint64_t> putllc_ok{0}, putllc_fail{0}, getllar_count{0};  // channel being read (or 0x1000 + stop code), -1 when running
     std::atomic<bool> stop{false};  // set to end the thread (group exit, terminate)
@@ -133,8 +150,24 @@ struct Thread {
         return r;
     }
     void store_qw(uint32_t a, const Reg& r) {
+        if (code_mark[(a & 0x3fff0) / kGranule]) [[unlikely]] note_ls_write(a & 0x3fff0, 16);
         uint8_t* p = &ls[a & 0x3fff0];
         for (int i = 0; i < 16; i++) p[i] = r.u8[15 - i];
+    }
+
+    // Tells the dispatcher that this thread wrote `size` bytes of its own local store at `a` (wrapping around).
+    void note_ls_write(uint32_t a, uint32_t size) {
+        if (size == 0) return;
+        if (size >= kLocalStoreSize) size = kLocalStoreSize;
+        uint32_t first = (a & 0x3ffff) / kGranule, n = ((a & (kGranule - 1)) + size + kGranule - 1) / kGranule;
+        for (uint32_t i = 0; i < n && i < kGranules; i++) {
+            uint32_t g = (first + i) % kGranules;
+            if (code_mark[g]) {
+                code_mark[g] = 0;
+                dirty_granules.push_back(g);
+                code_dirty = true;
+            }
+        }
     }
 
     // Channel instructions (spu_thread.cpp). read_channel and write_channel return false when the thread
@@ -171,8 +204,13 @@ struct Group {
     void stop_all(uint32_t cause, int32_t status);
 };
 
-// Runs the thread from `pc` until it stops (spu_interpreter.cpp).
+// Runs the thread from `pc` until it stops: compiled code where spu-recomp produced it and the local store still
+// holds that code, the interpreter elsewhere (spu_recompiled.cpp).
 void run(Thread& t);
+
+// The interpreter (spu_interpreter.cpp): kBlock stops after one taken branch. Returns 1 (kBranch) or 2 (kStop).
+template <bool kBlock>
+int interpret(Thread& t);
 
 // Runs the thread on the calling host thread until it ends, then tells its group (spu_thread.cpp).
 void thread_main(Thread& t);

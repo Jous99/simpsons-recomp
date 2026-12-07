@@ -23,6 +23,8 @@ add_executable(runtime_tests
     runtime/src/psf.cpp
     runtime/src/spu_thread.cpp
     runtime/src/spu_interpreter.cpp
+    runtime/src/spu_analysis.cpp
+    runtime/src/spu_recompiled.cpp
 )
 target_include_directories(runtime_tests PRIVATE runtime/src)
 target_link_libraries(runtime_tests PRIVATE ppu_runtime_headers)
@@ -76,11 +78,49 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/lv2_spu.cpp
         runtime/src/spu_thread.cpp
         runtime/src/spu_interpreter.cpp
+        runtime/src/spu_analysis.cpp
+        runtime/src/spu_recompiled.cpp
     )
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
     # Vulkan structs are filled as {sType} with the rest zeroed on purpose.
     set_source_files_properties(runtime/src/vk_renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     target_compile_definitions(simpsons PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    # SPU code recorded by the runtime (data/spu_cache/records.bin), turned into C++ by spu-recomp at build time
+    # in the build directory and compiled into the game. Derived from the game: never committed.
+    set(SIMPSONS_SPU_RECORDS "${CMAKE_SOURCE_DIR}/data/spu_cache/records.bin" CACHE FILEPATH
+        "SPU code recorded by the runtime, compiled into the game (empty: none)")
+    if(SIMPSONS_SPU_RECORDS)
+        if(NOT EXISTS "${SIMPSONS_SPU_RECORDS}")
+            file(WRITE "${SIMPSONS_SPU_RECORDS}" "")
+        endif()
+        set(spu_units_dir "${CMAKE_BINARY_DIR}/spu_units")
+        set(spu_units_sources "${spu_units_dir}/spu_units.cpp")
+        foreach(i RANGE 0 15)
+            if(i LESS 10)
+                set(n "0${i}")
+            else()
+                set(n "${i}")
+            endif()
+            list(APPEND spu_units_sources "${spu_units_dir}/spu_part_${n}.cpp")
+        endforeach()
+        add_custom_command(
+            OUTPUT "${spu_units_dir}/stamp"
+            BYPRODUCTS ${spu_units_sources}
+            COMMAND spu-recomp "${SIMPSONS_SPU_RECORDS}" "${spu_units_dir}"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${spu_units_dir}/stamp"
+            DEPENDS spu-recomp "${SIMPSONS_SPU_RECORDS}"
+            COMMENT "Compiling recorded SPU code to C++"
+            VERBATIM)
+        add_custom_target(spu_units_gen DEPENDS "${spu_units_dir}/stamp")
+        add_library(spu_generated STATIC ${spu_units_sources})
+        add_dependencies(spu_generated spu_units_gen)
+        target_include_directories(spu_generated PRIVATE runtime/src)
+        target_link_libraries(spu_generated PUBLIC ppu_runtime_headers)
+        target_compile_options(spu_generated PRIVATE -g0 -Wno-unused-label)
+        target_compile_definitions(spu_generated PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_compile_definitions(simpsons PRIVATE SIMPSONS_SPU_UNITS)
+        target_link_libraries(simpsons PRIVATE spu_generated)
+    endif()
     target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm ole32 xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
     # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
     target_link_options(simpsons PRIVATE "LINKER:/DEBUG")

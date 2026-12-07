@@ -48,6 +48,7 @@ void join_host_threads(Group& g) {
 }
 
 void deploy(Thread& t) {
+    t.foreign_write = true;  // the dispatcher forgets what it knew about the old contents
     std::memset(t.ls, 0, sizeof(t.ls));
     for (const auto& seg : t.segments) {
         if (seg.type == kSegmentCopy) {
@@ -321,6 +322,7 @@ bool spu_syscall(ppu::Context& ctx, uint64_t n) {
             return true;
         }
         if (n == 181) {
+            t->foreign_write = true;
             uint64_t v = ctx.r[5];
             for (uint32_t i = 0; i < type; i++) t->ls[lsa + i] = static_cast<uint8_t>(v >> (8 * (type - 1 - i)));
         } else {

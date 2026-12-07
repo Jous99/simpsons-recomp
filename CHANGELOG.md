@@ -6,6 +6,12 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- SPU recompiler: the game records the SPU code it runs in `data/spu_cache/records.bin`, and the next build
+  turns it into C++ (`spu-recomp`) and compiles it in. Compiled code runs about 3.5 times as fast as the
+  interpreter, and the sound mixer is almost never late any more (blocks filled in per 10 s: from 110–560 to
+  1–2 most of the time). Play once, rebuild, and the SPU code you played through is compiled; the rest stays
+  on the interpreter. `SIMPSONS_SPU_INTERPRETER=1` runs the interpreter only, `SIMPSONS_SPU_RECORD=0` records
+  nothing.
 - Launcher: `SimpsonsLauncher.exe`, a Windows program (C#/WPF on the .NET Framework that ships with Windows),
   replaces the PowerShell window; same look and features, with a doughnut icon. Releases add
   `simpsons-recomp-vX.Y-windows-x64.zip` with it ready to open; in a git clone `launcher.cmd` builds it once,

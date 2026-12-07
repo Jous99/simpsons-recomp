@@ -130,9 +130,15 @@ bool dma(Thread& t, bool get, uint32_t lsa, uint32_t ea, uint32_t size) {
         return false;
     }
     lsa &= 0x3ffff;
+    if (!get && ea >= kThreadBase && ea < kThreadBase + 6 * kThreadOffset) {
+        // A put into an SPU's local store: tell its dispatcher (this thread's own works the same way).
+        uint32_t spu = (ea - kThreadBase) / kThreadOffset;
+        if (spu < t.group->threads.size()) t.group->threads[spu]->foreign_write = true;
+    }
     // The local store wraps around.
     while (size) {
         uint32_t chunk = std::min(size, kLocalStoreSize - lsa);
+        if (get) t.note_ls_write(lsa, chunk);
         if (get) std::memcpy(&t.ls[lsa], mem, chunk);
         else std::memcpy(mem, &t.ls[lsa], chunk);
         mem += chunk;
@@ -175,6 +181,7 @@ bool getllar(Thread& t, uint32_t lsa, uint32_t ea) {
             std::memcpy(&t.rdata[8 * i], &v, 8);
         }
     }
+    t.note_ls_write(lsa & 0x3ff80, 128);
     std::memcpy(&t.ls[lsa & 0x3ff80], t.rdata, 128);
     t.getllar_count++;
     std::lock_guard lock(t.lock);

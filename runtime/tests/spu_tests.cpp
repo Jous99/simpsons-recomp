@@ -227,6 +227,7 @@ void log(const char* fmt, ...) {
     std::fputc('\n', stderr);
     va_end(ap);
 }
+std::filesystem::path g_data_dir;  // empty: the dispatcher records nothing
 void set_host_thread_name(const std::string&) {}
 void profile_set_guest_pc(const uint32_t*) {}
 uint32_t event_queue_send(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t) { return CELL_ESRCH; }
