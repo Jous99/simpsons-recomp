@@ -84,7 +84,7 @@ The log goes to the console. `--dump-after 30` prints where every thread (PPU an
 presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
 X = circle, A = square, S = triangle). The window shows what the game draws, rendered with Vulkan; there is no
 sound yet. `--headless` runs without the window and `--screenshots <folder>` saves a PNG of every 60th flip;
-`--rsx-survey`, `--peek` and `--watch-write` are diagnostics (see [docs/design.md](docs/design.md)). The game
+`--rsx-survey`, `--peek`, `--watch-write` and `--profile <seconds>` (where each thread spends its time) are diagnostics (see [docs/design.md](docs/design.md)). The game
 plays its three logo movies, goes through its menus and into story mode (the first cinematic). Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 

@@ -68,6 +68,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void window_thread(std::condition_variable* ready, std::mutex* ready_lock) {
+    rt::set_host_thread_name("window");
     WNDCLASSW wc{};
     wc.lpfnWndProc = window_proc;
     wc.hInstance = GetModuleHandleW(nullptr);

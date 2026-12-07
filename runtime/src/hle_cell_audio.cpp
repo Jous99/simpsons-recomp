@@ -44,6 +44,7 @@ Audio g_audio;
 uint32_t block_bytes(const Port& p) { return kBlockSamples * p.channels * 4; }
 
 void audio_thread() {
+    set_host_thread_name("audio");
     using clock = std::chrono::steady_clock;
     const auto period = std::chrono::nanoseconds(1'000'000'000LL * kBlockSamples / 48000);
     auto next = clock::now() + period;

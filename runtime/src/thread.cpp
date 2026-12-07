@@ -66,6 +66,7 @@ DWORD WINAPI thread_main(void* param) {
     auto* th = static_cast<Thread*>(param);
     t_current = th;
     arm_watch();
+    profile_register_current_thread(th->name);
     ppu::Context& ctx = *th->ctx;
     try {
         ppu::call_indirect(ctx, th->entry);
@@ -251,6 +252,40 @@ void print_backtrace(const void* context, void* thread) {
     std::fflush(stderr);
 }
 
+std::string describe_code_address(uint64_t pc, uint32_t* guest) {
+    std::lock_guard lock(g_sym_lock);
+    HANDLE process = GetCurrentProcess();
+    if (!g_symbols) {
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+        g_symbols = SymInitialize(process, nullptr, TRUE);
+    }
+    if (guest) {
+        *guest = 0;
+        IMAGEHLP_LINE64 line{};
+        line.SizeOfStruct = sizeof(line);
+        DWORD line_disp = 0;
+        if (g_symbols && SymGetLineFromAddr64(process, pc, &line_disp, &line))
+            *guest = guest_address_of_line(line.FileName, line.LineNumber);
+    }
+    alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 256] = {};
+    auto* sym = reinterpret_cast<SYMBOL_INFO*>(storage);
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 255;
+    DWORD64 disp = 0;
+    if (g_symbols && SymFromAddr(process, pc, &disp, sym)) {
+        std::string name = sym->Name;
+        if (name.rfind("sub_", 0) == 0) return name;
+        IMAGEHLP_MODULE64 mod{};
+        mod.SizeOfStruct = sizeof(mod);
+        if (SymGetModuleInfo64(process, pc, &mod) && _stricmp(mod.ModuleName, "simpsons") != 0)
+            return std::string(mod.ModuleName) + "!" + name;
+        return name;
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(pc));
+    return buf;
+}
+
 // --- Threads -----------------------------------------------------------------------------------
 
 uint64_t create_thread(uint32_t opd, uint64_t arg, int32_t priority, uint32_t stack_size, bool joinable,
@@ -292,7 +327,10 @@ const char* current_thread_name() {
     return t_host_name.empty() ? "host" : t_host_name.c_str();
 }
 
-void set_host_thread_name(const std::string& name) { t_host_name = name; }
+void set_host_thread_name(const std::string& name) {
+    t_host_name = name;
+    profile_register_current_thread(name);
+}
 
 uint64_t setup_tls() {
     if (!g_program.tls_memsz) return 0;

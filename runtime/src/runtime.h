@@ -19,6 +19,15 @@ void log(const char* fmt, ...);
 // Prints the host call stack, with guest function names (sub_XXXXXXXX) where symbols are available.
 // Host call stack of the current thread, or of `thread` (a suspended host thread handle) at `context`.
 void print_backtrace(const void* context = nullptr, void* thread = nullptr);
+// Name of the host function at `pc` ("module!function" or "sub_XXXXXXXX"); with `guest`, also the guest
+// instruction of a recompiled function (0 if unknown).
+std::string describe_code_address(uint64_t pc, uint32_t* guest);
+// --profile <seconds>: sample every registered host thread and print where they spend their time.
+extern int g_profile_seconds;
+void profile_register_current_thread(const std::string& name);
+void profile_start();
+// The calling thread interprets guest code (SPU) whose program counter is at `pc`: sample it too.
+void profile_set_guest_pc(const uint32_t* pc);
 // Prints the host call stack of every running guest thread (the recompiled functions show as sub_XXXXXXXX).
 void dump_threads();
 // Memory printed by every thread dump (--peek "[*]address[+offset][:length]").

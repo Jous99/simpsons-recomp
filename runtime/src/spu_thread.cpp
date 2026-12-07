@@ -516,6 +516,7 @@ void Group::stop_all(uint32_t cause, int32_t status) {
 
 void thread_main(Thread& t) {
     rt::set_host_thread_name(t.group->name + "/" + t.name);
+    rt::profile_set_guest_pc(&t.pc);
     run(t);
     log("SPU thread 0x%x ends at 0x%05x (status 0x%x, %llu instructions)", t.id, t.pc, t.exit_status,
         static_cast<unsigned long long>(t.executed.load()));

@@ -57,6 +57,7 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/memory.cpp
         runtime/src/loader.cpp
         runtime/src/thread.cpp
+        runtime/src/profiler.cpp
         runtime/src/lv2.cpp
         runtime/src/hle.cpp
         runtime/src/hle_sys_prx_for_user.cpp
