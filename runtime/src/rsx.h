@@ -80,12 +80,16 @@ uint32_t location_address(uint32_t location, uint32_t offset);
 // Options: no window (unattended runs), and a folder that receives a PNG of every `screenshot_every`-th flip.
 struct WindowOptions {
     bool headless = false;
+    int width = 1280, height = 720;  // window client size; the picture is scaled to fit, keeping its aspect ratio
+    bool fullscreen = false;         // borderless, over the whole monitor (Alt+Enter toggles)
     const char* screenshot_dir = nullptr;
     int screenshot_every = 0;
 };
 void window_init(const WindowOptions& options);
 // The window's HWND (nullptr when headless).
 void* window_handle();
+// True while the game window has the keyboard focus.
+bool window_has_focus();
 // The window stops painting the GDI picture: Vulkan presents to it.
 void window_use_vulkan();
 // Saves a screenshot when `flip` is one of the flips the options ask for; `rgba` is 32-bit RGBA rows.

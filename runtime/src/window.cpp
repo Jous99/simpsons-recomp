@@ -4,6 +4,7 @@
 // in guest memory is copied by the CPU and drawn with GDI (StretchDIBits).
 #include <windows.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -26,9 +27,34 @@ struct Window {
     std::vector<uint32_t> pixels;  // B8G8R8A8 rows, as GDI wants them
     uint32_t width = 0, height = 0;
     bool vulkan = false;
+    bool fullscreen = false;
+    RECT windowed{};  // window rectangle to go back to when leaving full screen
 };
 
 Window g_window;
+
+constexpr DWORD kWindowedStyle = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+constexpr DWORD kFullscreenStyle = WS_POPUP | WS_VISIBLE;
+
+// Borderless full screen over the monitor the window is on.
+void set_fullscreen(HWND hwnd, bool on) {
+    if (on == g_window.fullscreen) return;
+    g_window.fullscreen = on;
+    if (on) {
+        GetWindowRect(hwnd, &g_window.windowed);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, kFullscreenStyle);
+        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+        const RECT& r = g_window.windowed;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, kWindowedStyle);
+        SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER);
+    }
+}
 
 LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -60,6 +86,21 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_SYSKEYDOWN:
+        if (wp == VK_RETURN && (lp & (1 << 29))) {  // Alt+Enter
+            set_fullscreen(hwnd, !g_window.fullscreen);
+            return 0;
+        }
+        break;
+    case WM_SYSCHAR:
+        if (wp == VK_RETURN) return 0;  // no beep after Alt+Enter
+        break;
+    case WM_SETCURSOR:
+        if (g_window.fullscreen && LOWORD(lp) == HTCLIENT) {
+            SetCursor(nullptr);
+            return TRUE;
+        }
+        break;
     case WM_CLOSE:
         rt::log("window closed: exiting");
         ExitProcess(0);
@@ -75,12 +116,19 @@ void window_thread(std::condition_variable* ready, std::mutex* ready_lock) {
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     wc.lpszClassName = L"simpsons-recomp";
     RegisterClassW(&wc);
-    RECT r{0, 0, 1280, 720};
+    RECT r{0, 0, g_window.options.width, g_window.options.height};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"The Simpsons Game (simpsons-recomp)", WS_OVERLAPPEDWINDOW,
-                              CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr,
-                              wc.hInstance, nullptr);
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    int w = r.right - r.left, h = r.bottom - r.top;
+    // Centred on the primary monitor's work area.
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int x = work.left + std::max(0, static_cast<int>(work.right - work.left - w) / 2);
+    int y = work.top + std::max(0, static_cast<int>(work.bottom - work.top - h) / 2);
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"The Simpsons Game (simpsons-recomp)", WS_OVERLAPPEDWINDOW, x, y,
+                              w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    if (g_window.options.fullscreen) set_fullscreen(hwnd, true);
     {
         std::lock_guard lock(*ready_lock);
         g_window.hwnd = hwnd;
@@ -110,6 +158,7 @@ void save_rgba_screenshot(const uint8_t* rgba, uint32_t width, uint32_t height, 
 }
 
 void* window_handle() { return g_window.hwnd; }
+bool window_has_focus() { return g_window.hwnd && GetForegroundWindow() == g_window.hwnd; }
 void window_use_vulkan() { g_window.vulkan = true; }
 
 namespace {

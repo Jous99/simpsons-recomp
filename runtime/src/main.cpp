@@ -4,6 +4,8 @@
 //                [--autopress <seconds>] [--headless] [--screenshots <folder>] [--screenshot-every <flips>]
 //
 // --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
+// --resolution <W>x<H> sets the window size (default 1280x720) and --fullscreen starts in borderless full screen
+// (Alt+Enter toggles it); the picture keeps its aspect ratio.
 // --no-vulkan leaves the GPU out (the RSX then only clears, copies and shows the display buffer).
 // --rsx-survey <folder> logs each new kind of draw and saves its programs there (see tools/rsx).
 //
@@ -23,6 +25,9 @@
 
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
+    // The window size is in real pixels: without this, Windows scales the window up (and blurs it) on monitors
+    // with display scaling above 100%.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (argc < 2) {
         std::fprintf(stderr, "usage: simpsons <game folder> [--elf <EBOOT.elf>] [--data <folder>]\n");
         return 2;
@@ -38,6 +43,7 @@ int main(int argc, char** argv) {
         std::string opt = argv[i];
         if (opt == "--headless") { window.headless = true; continue; }
         if (opt == "--no-vulkan") { no_vulkan = true; continue; }
+        if (opt == "--fullscreen") { window.fullscreen = true; continue; }
         if (i + 1 >= argc) break;
         i++;
         if (opt == "--elf") elf = argv[i];
@@ -49,6 +55,10 @@ int main(int argc, char** argv) {
         else if (opt == "--watch-write") rt::g_watch_write = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 0));
         else if (opt == "--screenshots") screenshots = argv[i];
         else if (opt == "--rsx-survey") rsx::set_survey_dir(argv[i]);
+        else if (opt == "--resolution") {  // WIDTHxHEIGHT: the window size
+            int w = 0, h = 0;
+            if (std::sscanf(argv[i], "%dx%d", &w, &h) == 2 && w >= 320 && h >= 180) { window.width = w; window.height = h; }
+        }
         else if (opt == "--profile") rt::g_profile_seconds = std::atoi(argv[i]);
         else if (opt == "--screenshot-every") window.screenshot_every = std::atoi(argv[i]);
     }

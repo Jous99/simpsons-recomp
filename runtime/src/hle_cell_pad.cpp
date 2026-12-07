@@ -6,6 +6,7 @@
 #include <xinput.h>
 
 #include "hle.h"
+#include "rsx.h"
 
 namespace rt {
 
@@ -68,9 +69,10 @@ State read_xinput(bool& connected) {
 
 State read_keyboard() {
     State s;
-    // Only while this program's console has the focus, so typing elsewhere does not reach the game.
+    // Only while the game window or this program's console has the focus, so typing elsewhere does not reach
+    // the game.
     HWND console = GetConsoleWindow();
-    if (!console || GetForegroundWindow() != console) return s;
+    if (!rsx::window_has_focus() && (!console || GetForegroundWindow() != console)) return s;
     auto k = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
     if (k(VK_BACK)) s.digital1 |= kSelect;
     if (k(VK_RETURN)) s.digital1 |= kStart;

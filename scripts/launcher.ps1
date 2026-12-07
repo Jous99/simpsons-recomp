@@ -3,7 +3,8 @@
     Builds and runs the Windows version of the port from one place.
 
 .DESCRIPTION
-    With no -Action, shows a menu. Each action calls the other scripts (build.ps1, recompile.ps1), so the
+    This is the console version: launcher.cmd with no arguments opens the launcher window (launcher-gui.ps1)
+    instead. With no -Action, shows a text menu. Each action calls the other scripts (build.ps1, recompile.ps1), so the
     launcher adds no build logic of its own:
 
       Setup      first build: tools, then ppu-recomp on the EBOOT, then the game (several minutes)
@@ -17,6 +18,7 @@
     .\scripts\launcher.cmd
     .\scripts\launcher.cmd -Action BuildRun
     .\scripts\launcher.cmd -Action Run -Autopress 4 -Screenshots shots
+    .\scripts\launcher.cmd -Action Run -Resolution 1920x1080 -Fullscreen
 #>
 [CmdletBinding()]
 param(
@@ -29,6 +31,8 @@ param(
     # Parallel compile jobs; each generated file can take a few GB of memory.
     [int]$Jobs = 8,
     # Run options.
+    [string]$Resolution = "",
+    [switch]$Fullscreen,
     [switch]$Headless,
     [switch]$NoVulkan,
     [switch]$Validation,
@@ -70,6 +74,8 @@ function Start-Game {
     if (-not (Test-Path $Exe)) { throw "$Exe not built: run Setup or Build first" }
     if (-not (Test-Path -LiteralPath (Join-Path $GamePath "PS3_GAME"))) { throw "No PS3_GAME folder in $GamePath" }
     $argList = @($GamePath)
+    if ($Resolution) { $argList += @("--resolution", $Resolution) }
+    if ($Fullscreen) { $argList += "--fullscreen" }
     if ($Headless) { $argList += "--headless" }
     if ($NoVulkan) { $argList += "--no-vulkan" }
     if ($Autopress -gt 0) { $argList += @("--autopress", "$Autopress") }

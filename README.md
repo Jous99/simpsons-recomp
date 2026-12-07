@@ -54,14 +54,18 @@ Needs Visual Studio 2022 or later with the *C++ Clang tools for Windows* compone
 [Vulkan SDK](https://vulkan.lunarg.com/) (its installer sets `VULKAN_SDK`; the build uses its headers, loader and
 shaderc).
 
-The quickest way is the launcher: double-click `launcher.cmd` (or run it from a console) for a menu that does the
-first-time setup (tools, recompiling your EBOOT.elf, building the game), rebuilds, runs the game and sets the run
-options. It also takes the action on the command line:
+The quickest way is the launcher: double-click `launcher.cmd`. Its window does the first-time setup (tools,
+recompiling your EBOOT.elf, building the game), rebuilds, and plays the game at the resolution you pick, in a
+window or full screen (Alt+Enter switches in game), with the build and game logs in a panel. It shows the game's
+own artwork, read from your copy (`PS3_GAME\PIC1.PNG`, `PIC0.PNG`, `ICON0.PNG`), and keeps its settings in
+`data\launcher.json`. From a console, `launcher.cmd` takes the same actions (`scripts\launcher.cmd` alone shows
+a text menu):
 
 ```
-.\launcher.cmd                                   # menu
+.\launcher.cmd                                   # the launcher window
 .\launcher.cmd -Action Setup                     # first build: tools, recompile, game (several minutes)
 .\launcher.cmd -Action BuildRun                  # rebuild what changed, then run
+.\launcher.cmd -Action Run -Resolution 1920x1080 -Fullscreen
 .\launcher.cmd -Action Run -Autopress 4 -Screenshots shots -ScreenshotEvery 300
 ```
 
@@ -76,7 +80,7 @@ The same steps by hand:
 Running it:
 
 ```
-build\Release\simpsons.exe "game\Simpsons Game, The"
+build\Release\simpsons.exe "game\Simpsons Game, The" [--resolution 1920x1080] [--fullscreen]
 ```
 
 The log goes to the console. `--dump-after 30` prints where every thread (PPU and SPU) is after 30 seconds,
