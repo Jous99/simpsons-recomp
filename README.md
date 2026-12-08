@@ -74,8 +74,10 @@ same actions (`scripts\launcher.cmd` alone shows a text menu):
 .\launcher.cmd -Action Update                    # update to the latest release, then rebuild everything
 ```
 
-Updates: when the launcher window opens it asks GitHub for the latest release (untick "Check for updates" to
-stop that). If there is a newer one, an "Update to vX.Y" button appears: it updates this copy, rebuilds the tools
+Updates: the launcher shows the version of your copy next to the title (in a git clone, with the commits past
+the release: `v0.3 +2 (git)`). When it opens it asks GitHub for the latest release (untick "Check for updates
+when the launcher opens" to stop that), and the "Check for updates" button asks again whenever you click it.
+If there is a newer release, the button becomes "Update to vX.Y": it updates this copy, rebuilds the tools
 and the game, and opens the launcher again. A git clone is fast-forwarded to the release tag (refused if you have
 local changes to tracked files or commits of your own); a copy unpacked from a source zip gets the new source zip,
 checked against the release's `SHA256SUMS.txt`. Your game files, saves and settings (`game\`, `data\`) and the

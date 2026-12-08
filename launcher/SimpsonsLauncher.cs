@@ -93,7 +93,8 @@ class Launcher {
     readonly Dictionary<string, FrameworkElement> ui = new Dictionary<string, FrameworkElement>();
     Job job, game;
     bool stopping;  // the user pressed STOP
-    volatile string[] updateResult;  // { local, latest } once the check finds a newer release
+    string[] updateResult;  // { local, latest } once a check finds a newer release
+    bool checking;          // an update check is running
     string desktop;
 
     T U<T>(string name) where T : class { return ui[name] as T; }
@@ -117,7 +118,7 @@ class Launcher {
         using (var s = typeof(Launcher).Assembly.GetManifestResourceStream("Launcher.xaml"))
             window = (Window)XamlReader.Load(s);
         foreach (var name in new[] { "Sky", "Backdrop", "Logo", "TitleText", "Icon", "Resolution", "Fullscreen", "Volume",
-                                     "VolumeText", "Vulkan", "ShowConsole", "CheckUpdates", "Update", "GameFolder",
+                                     "VolumeText", "Vulkan", "ShowConsole", "CheckUpdates", "Update", "VersionText", "GameFolder",
                                      "Browse", "GameState", "Play", "PlayText", "BuildPlay", "Build", "Recompile",
                                      "Setup", "Saves", "LogToggle", "LogPanel", "Log", "Busy", "Status" })
             ui[name] = (FrameworkElement)window.FindName(name);
@@ -160,8 +161,9 @@ class Launcher {
             Directory.CreateDirectory(saves);
             Process.Start("explorer.exe", "\"" + saves + "\"");
         };
-        U<Button>("Update").Click += delegate { StartUpdate(); };
-        U<CheckBox>("CheckUpdates").Click += delegate { ReadControls(); if (cfg.CheckUpdates) StartUpdateCheck(); };
+        // Without a known update the button checks now; once there is one, it installs it.
+        U<Button>("Update").Click += delegate { if (updateResult != null) StartUpdate(); else StartUpdateCheck(true); };
+        U<CheckBox>("CheckUpdates").Click += delegate { ReadControls(); if (cfg.CheckUpdates) StartUpdateCheck(false); };
         U<Button>("LogToggle").Click += delegate {
             var p = ui["LogPanel"];
             p.Visibility = p.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
@@ -190,6 +192,7 @@ class Launcher {
         timer.Tick += delegate { Tick(); };
         timer.Start();
 
+        ShowVersion();
         UpdateButtons();
         SetStatus("Welcome to Springfield!");
     }
@@ -292,7 +295,7 @@ class Launcher {
         U<Button>("Play").Background = BrushOf(running ? "#F26A2E" : "#FFD90F");
         ui["Busy"].Visibility = busy ? Visibility.Visible : Visibility.Hidden;
         ui["Browse"].IsEnabled = !busy;
-        ui["Update"].IsEnabled = !busy && !running;
+        ui["Update"].IsEnabled = !busy && !running && !checking;
         ui["GameFolder"].IsEnabled = !busy;
     }
 
@@ -423,12 +426,6 @@ class Launcher {
             }
         }
         AddLog(text.ToString());
-        var r = updateResult;
-        if (r != null && ui["Update"].Visibility != Visibility.Visible) {
-            U<Button>("Update").Content = "Update to " + r[1];
-            ui["Update"].Visibility = Visibility.Visible;
-            if (job == null && game == null) SetStatus("Ay caramba! Version " + r[1] + " is out: click Update.");
-        }
     }
 
     // --- Updates ---------------------------------------------------------------------------------------------
@@ -461,8 +458,42 @@ class Launcher {
         return File.Exists(installed) ? File.ReadAllText(installed).Trim() : "";
     }
 
-    void StartUpdateCheck() {
+    // What the version label shows: the release tag, and in a git clone how many commits it is past that tag.
+    string DisplayVersion() {
+        if (Directory.Exists(System.IO.Path.Combine(root, ".git"))) {
+            try {
+                var psi = new ProcessStartInfo("git", "-C " + Quote(root) + " describe --tags --match v[0-9]*") {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                using (var p = Process.Start(psi)) {
+                    string o = p.StandardOutput.ReadToEnd().Trim();
+                    p.WaitForExit();
+                    var m = Regex.Match(o, @"^(v[\d.]+)-(\d+)-g[0-9a-f]+$");
+                    if (m.Success) return m.Groups[1].Value + " +" + m.Groups[2].Value + " (git)";
+                    if (p.ExitCode == 0 && o.Length > 0) return o;
+                }
+            } catch { }
+            return "git";
+        }
+        var v = LocalVersion();
+        return v.Length > 0 ? v : "unknown version";
+    }
+
+    void ShowVersion() {
+        new Thread(() => {
+            string v = DisplayVersion();
+            window.Dispatcher.BeginInvoke(new Action(() => U<TextBlock>("VersionText").Text = v));
+        }) { IsBackground = true }.Start();
+    }
+
+    // Asks GitHub for the latest release. `manual`: the user clicked the button, so say what came of it.
+    void StartUpdateCheck(bool manual) {
+        if (checking || updateResult != null) return;
+        checking = true;
+        if (manual) { U<Button>("Update").Content = "Checking..."; SetStatus("Checking for updates..."); }
+        UpdateButtons();
         var t = new Thread(() => {
+            string[] found = null;
+            string message;
             try {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 var req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + Repo + "/releases/latest");
@@ -476,11 +507,30 @@ class Launcher {
                 string latest = d["tag_name"] as string;
                 string local = LocalVersion();
                 Version lv = ParseVersion(local), rv = ParseVersion(latest);
-                if (rv != null && (lv == null || rv > lv)) updateResult = new[] { local, latest };
+                if (rv != null && (lv == null || rv > lv)) {
+                    found = new[] { local, latest };
+                    message = "Ay caramba! Version " + latest + " is out: click Update.";
+                } else {
+                    message = "You have the latest version (" + latest + ").";
+                }
             } catch (Exception e) {
-                // Offline, for example: just say so in the log.
-                window.Dispatcher.BeginInvoke(new Action(() => AddLog("Update check: " + e.Message + "\r\n")));
+                message = "Could not check for updates: " + e.Message;
             }
+            window.Dispatcher.BeginInvoke(new Action(() => {
+                checking = false;
+                var button = U<Button>("Update");
+                if (found != null) {
+                    updateResult = found;
+                    button.Content = "Update to " + found[1];
+                    button.Background = BrushOf("#F26A2E");
+                } else {
+                    button.Content = "Check for updates";
+                }
+                // A check at start speaks only when there is something new; a click always answers.
+                if ((manual || found != null) && job == null && game == null) SetStatus(message);
+                if (found == null && !manual && message.StartsWith("Could not")) AddLog(message + "\r\n");
+                UpdateButtons();
+            }));
         }) { IsBackground = true };
         t.Start();
     }
@@ -539,7 +589,7 @@ class Launcher {
             // For checking the layout: save the window's picture as a PNG and close.
             l.window.ContentRendered += delegate { l.SaveSnapshot(snapshot); l.window.Close(); };
         } else if (l.cfg.CheckUpdates) {
-            l.StartUpdateCheck();
+            l.StartUpdateCheck(false);
         }
         return app.Run(l.window);
     }

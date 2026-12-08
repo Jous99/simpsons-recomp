@@ -4,6 +4,12 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
+## [0.3.1] - 2026-12-08
+
+- Launcher: the update button is always there. "Check for updates" asks GitHub now and says what it found;
+  when there is a newer release it becomes "Update to vX.Y". A badge next to the title shows the version of
+  this copy (in a git clone, also the commits past the release).
+
 ## [0.3] - 2026-12-08
 
 Faster SPU, and the launcher is a Windows program that updates itself.

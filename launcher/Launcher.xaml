@@ -87,9 +87,15 @@
         <TextBlock.Effect><DropShadowEffect Color="#2B1B0E" BlurRadius="0" ShadowDepth="4" Direction="-45"/></TextBlock.Effect>
       </TextBlock>
     </StackPanel>
-    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="40,234,0,0" Background="#2B1B0E" CornerRadius="10" Padding="12,4">
-      <TextBlock Text="STATIC RECOMPILATION FOR PC" FontFamily="Segoe UI Black" FontSize="13" Foreground="#FFD90F"/>
-    </Border>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="40,234,0,0">
+      <Border Background="#2B1B0E" CornerRadius="10" Padding="12,4">
+        <TextBlock Text="STATIC RECOMPILATION FOR PC" FontFamily="Segoe UI Black" FontSize="13" Foreground="#FFD90F"/>
+      </Border>
+      <!-- The version of this copy, filled in at start. -->
+      <Border Background="#F26A2E" BorderBrush="#2B1B0E" BorderThickness="2" CornerRadius="10" Padding="10,2" Margin="8,0,0,0">
+        <TextBlock x:Name="VersionText" Text="..." FontFamily="Segoe UI Black" FontSize="13" Foreground="#FFFFFF"/>
+      </Border>
+    </StackPanel>
 
     <!-- Settings card -->
     <Border HorizontalAlignment="Right" VerticalAlignment="Top" Width="360" Margin="0,22,26,0"
@@ -134,7 +140,7 @@
           <Button x:Name="Setup" Style="{StaticResource Chunky}" Content="First-time setup" Background="#F7A1C4"/>
           <Button x:Name="Saves" Style="{StaticResource Chunky}" Content="Saves" Background="#FFFFFF"/>
           <Button x:Name="LogToggle" Style="{StaticResource Chunky}" Content="Log" Background="#FFFFFF"/>
-          <Button x:Name="Update" Style="{StaticResource Chunky}" Content="Update" Background="#F26A2E" Visibility="Collapsed"/>
+          <Button x:Name="Update" Style="{StaticResource Chunky}" Content="Check for updates" Background="#FFFFFF"/>
         </WrapPanel>
       </WrapPanel>
     </StackPanel>
