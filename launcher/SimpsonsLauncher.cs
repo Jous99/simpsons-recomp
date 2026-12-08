@@ -261,6 +261,18 @@ class Launcher {
 
     bool HasExe { get { return File.Exists(exe); } }
 
+    // The game records the SPU code it runs in data\spu_cache\records.bin; a build compiles it in. Newer than the
+    // game executable: there is recorded code the build has not compiled yet.
+    bool NewSpuCode {
+        get {
+            var records = System.IO.Path.Combine(dataDir, "spu_cache\\records.bin");
+            try {
+                return File.Exists(records) && new FileInfo(records).Length > 0 &&
+                       File.GetLastWriteTimeUtc(records) > File.GetLastWriteTimeUtc(exe);
+            } catch { return false; }
+        }
+    }
+
     bool UpdateGameState() {
         string g = GamePath, msg, color;
         bool hasGame = Directory.Exists(System.IO.Path.Combine(g, "PS3_GAME"));
@@ -270,6 +282,7 @@ class Launcher {
         else if (!hasElf) { msg = "PS3_GAME found, but no decrypted USRDIR\\EBOOT.elf (see the README)."; color = "#C62828"; }
         else if (!hasGen) { msg = "Game found. Not recompiled yet: click First-time setup."; color = "#E65100"; }
         else if (!HasExe) { msg = "Recompiled, not built yet: click Build."; color = "#E65100"; }
+        else if (NewSpuCode) { msg = "Ready to play. New SPU code was recorded: Build compiles it in (faster)."; color = "#2E7D32"; }
         else { msg = "Ready to play."; color = "#2E7D32"; }
         U<TextBlock>("GameState").Text = msg;
         U<TextBlock>("GameState").Foreground = BrushOf(color);
@@ -422,6 +435,7 @@ class Launcher {
                 if (stopped) SetStatus("Game stopped.");
                 else if (code == 0) SetStatus("The game has closed. Excellent...");
                 else { SetStatus("D'oh! The game stopped (code " + code + "): see the log."); ui["LogPanel"].Visibility = Visibility.Visible; }
+                UpdateGameState();  // it may have recorded new SPU code
                 UpdateButtons();
             }
         }

@@ -10,6 +10,8 @@ it publishes into the release notes.
   add/multiply/multiply-add check four lanes at once (the SPU float rules are unchanged; tests compare them
   with the per-lane definitions). The video decoder needs a third of the CPU it did (10.3 s to 3.0 s for the
   first movie), kernel 0 about half. The SPU code is built for x86-64-v2 (any x86-64 CPU since about 2009).
+- Launcher: when the game has recorded SPU code the last build did not compile, the game line says so
+  ("Build compiles it in"), also right after the game closes.
 
 ## [0.3.1] - 2026-12-08
 
