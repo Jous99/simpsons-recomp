@@ -4,7 +4,9 @@ Releases contain the tools and the source, never the game or anything derived fr
 copy (see the README). The release workflow (`.github/workflows/release.yml`) copies the section of the version
 it publishes into the release notes.
 
-## [Unreleased]
+## [0.3] - 2026-12-08
+
+Faster SPU, and the launcher is a Windows program that updates itself.
 
 - SPU recompiler: the game records the SPU code it runs in `data/spu_cache/records.bin`, and the next build
   turns it into C++ (`spu-recomp`) and compiles it in. Compiled code runs about 3.5 times as fast as the

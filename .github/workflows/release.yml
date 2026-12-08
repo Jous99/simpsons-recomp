@@ -5,7 +5,7 @@
 # It never deletes or overwrites releases or attachments: if the release exists, only missing files are added.
 #
 # What a release contains: the source of that version with the launcher (SimpsonsLauncher.exe) ready to open, the
-# tools (ppu-recomp, rsx_shader_tool) and the bare source (the launcher's updater uses it). Never the game or
+# tools (ppu-recomp, spu-recomp, rsx_shader_tool) and the bare source (the launcher's updater uses it). Never the game or
 # anything derived from it: simpsons.exe holds the recompiled game code, so every user builds their own from their
 # own copy (SimpsonsLauncher.exe -> First-time setup). Nothing here can see game files: they never leave the user's PC.
 #
@@ -117,12 +117,13 @@ jobs:
           set -e
           DIR="simpsons-recomp-$TAG-windows-x64-tools"
           mkdir -p "$DIR"
-          cp build/Release/recompiler/ppu-recomp.exe build/Release/rsx_shader_tool.exe "$DIR/"
+          cp build/Release/recompiler/ppu-recomp.exe build/Release/recompiler/spu-recomp.exe build/Release/rsx_shader_tool.exe "$DIR/"
           cp LICENSE README.md CHANGELOG.md "$DIR/"
           cat > "$DIR/README-RELEASE.txt" <<EOF
           simpsons-recomp $TAG - tools for Windows x64
 
           ppu-recomp.exe       recompiles your decrypted EBOOT.elf to C++ (ppu-recomp <EBOOT.elf> <out dir>)
+          spu-recomp.exe       turns the SPU code the game recorded (data/spu_cache) into C++
           rsx_shader_tool.exe  decompiles RSX programs saved by simpsons --rsx-survey
 
           The game itself is not included and never will be: build it from your own copy with the source

@@ -115,7 +115,7 @@ translated yet. The generated code is about 210 MB of C++ and compiles in about 
 Each `vX.Y` tag is built and tested on a Windows runner and published on Forgejo and on the GitHub mirror
 (`.github/workflows/release.yml`; notes from [CHANGELOG.md](CHANGELOG.md)). A release has
 `simpsons-recomp-vX.Y-windows-x64.zip` (the source with `SimpsonsLauncher.exe` built: unpack it and open the
-launcher), the tools (`ppu-recomp`, `rsx_shader_tool`) and the bare source. It never has the game:
+launcher), the tools (`ppu-recomp`, `spu-recomp`, `rsx_shader_tool`) and the bare source. It never has the game:
 `simpsons.exe` contains the recompiled game code, so you build it from your own copy with the launcher ->
 First-time setup.
 
