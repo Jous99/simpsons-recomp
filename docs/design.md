@@ -433,6 +433,21 @@ story mode): 2896 regions, 438 units, 97,500 instructions. On the next run, with
 | sound blocks filled in per 10 s (of ~1875) | 110–560 | 1–157, mostly 1–2 |
 | video decoder threads (`SPU_KERNEL_3`) | 3,046,740,849 instructions | the same count |
 
+Then the handlers themselves. `shufb` (185 of the 3800 instructions of the video decoder's hottest unit) and
+the quadword byte rotates and shifts became single `pshufb` / `tbl` byte shuffles (SSE4.1 on x86-64, NEON on
+ARM64, a per-byte loop elsewhere). Float add, multiply and multiply-add compute four lanes and check, without
+branches, that every operand and result is an ordinary SPU float, falling back to the per-lane rules
+otherwise. Multiply-add is done in double precision (exact product, two roundings) because `std::fma` is a
+library call on baseline x86-64. Quadword loads and stores swap two 64-bit halves instead of 16 bytes. The
+CPU time of the first video decoder thread (3,046,740,849 instructions every run) is the benchmark, printed
+when the thread ends:
+
+| | CPU time | `SPU_KERNEL_0`, share of a core |
+|---|---|---|
+| compiled units (fe594c2) | 10.3 s | 55–65 % |
+| + float lanes, 64-bit swaps | 8.8 s | 48–56 % |
+| + vector byte shuffles | 3.0 s | 30–35 % |
+
 The identical instruction count of the deterministic video decoder threads is the check that compiled and
 interpreted code do the same thing. Code the records do not cover (a level not played yet) runs on the
 interpreter and is recorded; the next build compiles it. `sleep_us` still needs a POSIX version

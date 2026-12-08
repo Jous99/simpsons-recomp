@@ -27,6 +27,14 @@ add_executable(runtime_tests
     runtime/src/spu_recompiled.cpp
 )
 target_include_directories(runtime_tests PRIVATE runtime/src)
+
+# The SPU code (interpreter, compiled units, their tests) uses SSE4.1 byte shuffles on x86-64: x86-64-v2, which
+# every x86-64 CPU of the last 15 years has. simpsons.exe is always built on the machine that runs it.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+    set(SIMPSONS_SPU_ARCH_FLAGS -march=x86-64-v2)
+endif()
+set_source_files_properties(runtime/src/spu_interpreter.cpp runtime/tests/spu_tests.cpp
+    PROPERTIES COMPILE_OPTIONS "${SIMPSONS_SPU_ARCH_FLAGS}")
 target_link_libraries(runtime_tests PRIVATE ppu_runtime_headers)
 target_compile_options(runtime_tests PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(runtime_tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -116,7 +124,7 @@ if(SIMPSONS_GENERATED_DIR)
         add_dependencies(spu_generated spu_units_gen)
         target_include_directories(spu_generated PRIVATE runtime/src)
         target_link_libraries(spu_generated PUBLIC ppu_runtime_headers)
-        target_compile_options(spu_generated PRIVATE -g0 -Wno-unused-label)
+        target_compile_options(spu_generated PRIVATE -g0 -Wno-unused-label ${SIMPSONS_SPU_ARCH_FLAGS})
         target_compile_definitions(spu_generated PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
         target_compile_definitions(simpsons PRIVATE SIMPSONS_SPU_UNITS)
         target_link_libraries(simpsons PRIVATE spu_generated)

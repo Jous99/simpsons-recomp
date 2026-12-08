@@ -20,6 +20,10 @@ Faster SPU, and the launcher is a Windows program that updates itself.
   1–2 most of the time). Play once, rebuild, and the SPU code you played through is compiled; the rest stays
   on the interpreter. `SIMPSONS_SPU_INTERPRETER=1` runs the interpreter only, `SIMPSONS_SPU_RECORD=0` records
   nothing.
+- SPU: byte shuffles (`shufb`, quadword rotates and shifts) use SSE4.1/NEON vector instructions, and float
+  add/multiply/multiply-add check four lanes at once (the SPU float rules are unchanged; tests compare them
+  with the per-lane definitions). The video decoder needs a third of the CPU it did (10.3 s to 3.0 s for the
+  first movie), kernel 0 about half. The SPU code is built for x86-64-v2 (any x86-64 CPU since about 2009).
 - Launcher: `SimpsonsLauncher.exe`, a Windows program (C#/WPF on the .NET Framework that ships with Windows),
   replaces the PowerShell window; same look and features, with a doughnut icon. Releases add
   `simpsons-recomp-vX.Y-windows-x64.zip` with it ready to open; in a git clone `launcher.cmd` builds it once,

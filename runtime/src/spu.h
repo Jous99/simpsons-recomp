@@ -143,20 +143,27 @@ struct Thread {
     // Big-endian local store access.
     uint32_t ls32(uint32_t a) const { uint32_t v; std::memcpy(&v, &ls[a & 0x3fffc], 4); return __builtin_bswap32(v); }
     void set_ls32(uint32_t a, uint32_t v) { v = __builtin_bswap32(v); std::memcpy(&ls[a & 0x3fffc], &v, 4); }
-    Reg load_qw(uint32_t a) const {
-        Reg r;
+    // Quadword access: two byte-swapped 64-bit halves (the register keeps the bytes in reverse order).
+    [[gnu::always_inline]] Reg load_qw(uint32_t a) const {
         const uint8_t* p = &ls[a & 0x3fff0];
-        for (int i = 0; i < 16; i++) r.u8[15 - i] = p[i];
+        uint64_t hi, lo;
+        std::memcpy(&hi, p, 8);
+        std::memcpy(&lo, p + 8, 8);
+        Reg r;
+        r.u64[1] = __builtin_bswap64(hi);
+        r.u64[0] = __builtin_bswap64(lo);
         return r;
     }
-    void store_qw(uint32_t a, const Reg& r) {
+    [[gnu::always_inline]] void store_qw(uint32_t a, const Reg& r) {
         if (code_mark[(a & 0x3fff0) / kGranule]) [[unlikely]] note_ls_write(a & 0x3fff0, 16);
         uint8_t* p = &ls[a & 0x3fff0];
-        for (int i = 0; i < 16; i++) p[i] = r.u8[15 - i];
+        uint64_t hi = __builtin_bswap64(r.u64[1]), lo = __builtin_bswap64(r.u64[0]);
+        std::memcpy(p, &hi, 8);
+        std::memcpy(p + 8, &lo, 8);
     }
 
     // Tells the dispatcher that this thread wrote `size` bytes of its own local store at `a` (wrapping around).
-    void note_ls_write(uint32_t a, uint32_t size) {
+    [[gnu::noinline]] void note_ls_write(uint32_t a, uint32_t size) {
         if (size == 0) return;
         if (size >= kLocalStoreSize) size = kLocalStoreSize;
         uint32_t first = (a & 0x3ffff) / kGranule, n = ((a & (kGranule - 1)) + size + kGranule - 1) / kGranule;

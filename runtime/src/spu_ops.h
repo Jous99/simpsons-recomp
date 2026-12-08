@@ -20,6 +20,16 @@
 #include "runtime.h"
 #include "spu.h"
 
+// Byte shuffles use pshufb (SSSE3) and blendv (SSE4.1) on x86-64, which the build enables for the SPU code
+// (x86-64-v2), and tbl on ARM64. Other targets take the per-byte code.
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#define SPU_SIMD_SSE 1
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#define SPU_SIMD_NEON 1
+#endif
+
 namespace spu::ops {
 
 
@@ -169,10 +179,41 @@ inline float spu_mul(float a, float b) {
 inline float spu_fma(float a, float b, float c) {  // a * b + c
     a = flush(a), b = flush(b), c = flush(c);
     if (ordinary(a) && ordinary(b) && ordinary(c)) {
-        float r = std::fma(a, b, c);
+        float r = static_cast<float>(static_cast<double>(a) * b + c);
         if (ordinary(r)) return flush(r);
     }
     return spu_from_double(spu_to_double(a) * spu_to_double(b) + spu_to_double(c));
+}
+
+// Fast paths for four lanes at once: when every operand and result is an ordinary SPU float (exponent 1 to 254,
+// or an exact zero), the host result is the SPU result. The checks are branch-free so that the compiler
+// vectorises them; any other lane sends the whole operation to the exact per-lane code above.
+[[gnu::always_inline]] inline bool plain4(const Reg& v) {
+    bool ok = true;
+    for (int i = 0; i < 4; i++) {
+        uint32_t e = v.u32[i] & 0x7f800000u;
+        ok &= (e != 0x7f800000u) & ((e != 0) | ((v.u32[i] & 0x7fffffffu) == 0));
+    }
+    return ok;
+}
+
+// a * b + c with the sign of c flipped (FMS) or the result negated (FNMS). The product of two floats is exact in
+// double precision, so this rounds once to double and once to float; std::fma has no instruction on baseline
+// x86-64 and ends up as a slow library call.
+template <bool kNegC, bool kNegR>
+[[gnu::always_inline]] inline int fma4(Thread& t, uint32_t op, const Reg& a, const Reg& b, const Reg& c, Reg& out) {
+    Reg r;
+    for (int i = 0; i < 4; i++) {
+        double d = static_cast<double>(a.f[i]) * b.f[i] + (kNegC ? -static_cast<double>(c.f[i]) : c.f[i]);
+        r.f[i] = static_cast<float>(d);
+    }
+    if (!(plain4(a) & plain4(b) & plain4(c) & plain4(r))) [[unlikely]] {
+        for (int i = 0; i < 4; i++) r.f[i] = spu_fma(a.f[i], b.f[i], kNegC ? -c.f[i] : c.f[i]);
+    }
+    if (kNegR)
+        for (int i = 0; i < 4; i++) r.u32[i] ^= 0x80000000u;
+    out = r;
+    return 0;
 }
 
 inline uint32_t mask(bool c) { return c ? 0xffffffffu : 0; }
@@ -465,11 +506,36 @@ OP(SELB) {
     RT4 = r;
     return kNext;
 }
+[[gnu::always_inline]] inline Reg shuffle(const Reg& a, const Reg& b, const Reg& c) {
+    Reg r;
+#if SPU_SIMD_SSE
+    const __m128i A = _mm_load_si128(reinterpret_cast<const __m128i*>(a.u8));
+    const __m128i B = _mm_load_si128(reinterpret_cast<const __m128i*>(b.u8));
+    const __m128i C = _mm_load_si128(reinterpret_cast<const __m128i*>(c.u8));
+    const __m128i ones = _mm_set1_epi8(-1), zero = _mm_setzero_si128();
+    __m128i idx = _mm_andnot_si128(C, _mm_set1_epi8(0x0f));  // ~c & 15
+    __m128i use_a = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8(0x10)), zero);
+    __m128i v = _mm_blendv_epi8(_mm_shuffle_epi8(B, idx), _mm_shuffle_epi8(A, idx), use_a);
+    __m128i sel40 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8(0x40)), _mm_set1_epi8(0x40));
+    __m128i sel20 = _mm_cmpeq_epi8(_mm_and_si128(C, _mm_set1_epi8(0x20)), _mm_set1_epi8(0x20));
+    __m128i special = _mm_and_si128(sel40, _mm_or_si128(_mm_xor_si128(sel20, ones), _mm_set1_epi8(static_cast<char>(0x80))));
+    v = _mm_blendv_epi8(v, special, C);  // the top bit of c picks the constant
+    _mm_store_si128(reinterpret_cast<__m128i*>(r.u8), v);
+#elif SPU_SIMD_NEON
+    uint8x16x2_t table = {{vld1q_u8(b.u8), vld1q_u8(a.u8)}};
+    uint8x16_t C = vld1q_u8(c.u8);
+    uint8x16_t v = vqtbl2q_u8(table, vandq_u8(vmvnq_u8(C), vdupq_n_u8(0x1f)));
+    uint8x16_t sel40 = vtstq_u8(C, vdupq_n_u8(0x40)), sel20 = vtstq_u8(C, vdupq_n_u8(0x20));
+    uint8x16_t special = vandq_u8(sel40, vorrq_u8(vmvnq_u8(sel20), vdupq_n_u8(0x80)));
+    vst1q_u8(r.u8, vbslq_u8(vtstq_u8(C, vdupq_n_u8(0x80)), special, v));
+#else
+    for (int i = 0; i < 16; i++) r.u8[i] = shuffle_byte(a, b, c.u8[i]);
+#endif
+    return r;
+}
 OP(SHUFB) {
     const Reg a = RA, b = RB, c = RC;
-    Reg r;
-    for (int i = 0; i < 16; i++) r.u8[i] = shuffle_byte(a, b, c.u8[i]);
-    RT4 = r;
+    RT4 = shuffle(a, b, c);
     return kNext;
 }
 
@@ -514,15 +580,42 @@ OP(ROTMAI) WORDS(static_cast<uint32_t>(a.s32[i] >> std::min<uint32_t>((0 - f_i7(
 OP(ROTMAHI) HALVES(a.s16[i] >> std::min<uint32_t>((0 - f_i7(op)) & 31, 15))
 
 // Quadword forms: in the reversed layout the register as a 128-bit integer is its big-endian value.
-inline int qw_rotate_bytes(Thread& t, uint32_t op, uint32_t n) { RT = from128(rotl128(to128(RA), (n & 15) * 8)); return kNext; }
+// Byte moves within a quadword: result byte i (reversed layout) is source byte i + delta, or zero outside 0..15
+// (kRotate: modulo 16 instead).
+template <bool kRotate>
+[[gnu::always_inline]] inline Reg move_bytes(const Reg& a, int32_t delta) {
+    Reg r;
+#if SPU_SIMD_SSE
+    const __m128i iota = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    __m128i idx = _mm_add_epi8(iota, _mm_set1_epi8(static_cast<char>(delta)));
+    if (kRotate) idx = _mm_and_si128(idx, _mm_set1_epi8(0x0f));
+    else idx = _mm_or_si128(idx, _mm_cmpgt_epi8(idx, _mm_set1_epi8(15)));  // >15 or negative: bit 7 zeroes
+    __m128i v = _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i*>(a.u8)), idx);
+    _mm_store_si128(reinterpret_cast<__m128i*>(r.u8), v);
+#elif SPU_SIMD_NEON
+    const uint8x16_t iota = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    uint8x16_t idx = vaddq_u8(iota, vdupq_n_u8(static_cast<uint8_t>(delta)));
+    if (kRotate) idx = vandq_u8(idx, vdupq_n_u8(0x0f));  // otherwise out-of-range indices give zero
+    vst1q_u8(r.u8, vqtbl1q_u8(vld1q_u8(a.u8), idx));
+#else
+    for (int i = 0; i < 16; i++) {
+        int k = i + delta;
+        r.u8[i] = kRotate ? a.u8[k & 15] : (k >= 0 && k < 16 ? a.u8[k] : 0);
+    }
+#endif
+    return r;
+}
+inline int qw_rotate_bytes(Thread& t, uint32_t op, uint32_t n) { RT = move_bytes<true>(RA, -static_cast<int32_t>(n & 15)); return kNext; }
 inline int qw_shift_left_bytes(Thread& t, uint32_t op, uint32_t n) {
     n &= 31;
-    RT = from128(n >= 16 ? 0 : to128(RA) << (n * 8));
+    if (n >= 16) RT = Reg{};
+    else RT = move_bytes<false>(RA, -static_cast<int32_t>(n));
     return kNext;
 }
 inline int qw_shift_right_bytes(Thread& t, uint32_t op, uint32_t n) {  // n = (0 - count) & 31
     n &= 31;
-    RT = from128(n >= 16 ? 0 : to128(RA) >> (n * 8));
+    if (n >= 16) RT = Reg{};
+    else RT = move_bytes<false>(RA, static_cast<int32_t>(n));
     return kNext;
 }
 OP(ROTQBY) { return qw_rotate_bytes(t, op, RB.u32[3]); }
@@ -570,30 +663,26 @@ OP(FSMB) { uint32_t bits = RA.u32[3]; Reg r; for (int i = 0; i < 16; i++) r.u8[i
 
 // --- Single precision ---------------------------------------------------------------------------------------
 
-OP(FA) FLOATS(spu_add(a.f[i], b.f[i]))
-OP(FS) FLOATS(spu_add(a.f[i], -b.f[i]))
-OP(FM) FLOATS(spu_mul(a.f[i], b.f[i]))
-OP(FMA) {
-    const Reg a = RA, b = RB, c = RC;
+// Four lanes of a + b (kSub: a - b, kMul: a * b), exact SPU results.
+template <int kKind>
+[[gnu::always_inline]] inline int arith4(Thread& t, uint32_t op) {
+    const Reg a = RA, b = RB;
     Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = spu_fma(a.f[i], b.f[i], c.f[i]);
-    RT4 = r;
+    for (int i = 0; i < 4; i++) r.f[i] = kKind == 2 ? a.f[i] * b.f[i] : kKind == 1 ? a.f[i] - b.f[i] : a.f[i] + b.f[i];
+    if (!(plain4(a) & plain4(b) & plain4(r))) [[unlikely]] {
+        for (int i = 0; i < 4; i++)
+            r.f[i] = kKind == 2 ? spu_mul(a.f[i], b.f[i]) : spu_add(a.f[i], kKind == 1 ? -b.f[i] : b.f[i]);
+    }
+    RT = r;
     return kNext;
 }
-OP(FMS) {
-    const Reg a = RA, b = RB, c = RC;
-    Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = spu_fma(a.f[i], b.f[i], -c.f[i]);
-    RT4 = r;
-    return kNext;
-}
-OP(FNMS) {
-    const Reg a = RA, b = RB, c = RC;
-    Reg r;
-    for (int i = 0; i < 4; i++) r.f[i] = -spu_fma(a.f[i], b.f[i], -c.f[i]);
-    RT4 = r;
-    return kNext;
-}
+OP(FA) { return arith4<0>(t, op); }
+OP(FS) { return arith4<1>(t, op); }
+OP(FM) { return arith4<2>(t, op); }
+OP(FMA) { const Reg a = RA, b = RB, c = RC; return fma4<false, false>(t, op, a, b, c, RT4); }
+OP(FMS) { const Reg a = RA, b = RB, c = RC; return fma4<true, false>(t, op, a, b, c, RT4); }
+OP(FNMS) { const Reg a = RA, b = RB, c = RC; return fma4<true, true>(t, op, a, b, c, RT4); }
+
 OP(FCEQ) WORDS(mask(cmp_value(a.f[i]) == cmp_value(b.f[i])))
 OP(FCMEQ) WORDS(mask(std::fabs(cmp_value(a.f[i])) == std::fabs(cmp_value(b.f[i]))))
 OP(FCGT) WORDS(mask(cmp_value(a.f[i]) > cmp_value(b.f[i])))

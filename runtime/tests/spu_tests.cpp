@@ -3,10 +3,12 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "runtime.h"
 #include "spu.h"
+#include "spu_ops.h"
 
 namespace {
 
@@ -202,9 +204,65 @@ void test_mfc() {
     CHECK(t.ls[0x910] == 0x40);
 }
 
+// The vector byte shuffles against the per-byte definitions, on pseudo-random inputs.
+void test_byte_moves() {
+    uint64_t seed = 0x243f6a8885a308d3ull;
+    auto next = [&] { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return seed >> 32; };
+    auto fill = [&](spu::Reg& r) { for (auto& w : r.u32) w = static_cast<uint32_t>(next()); };
+    for (int iter = 0; iter < 2000; iter++) {
+        spu::Reg a, b, c, want;
+        fill(a), fill(b), fill(c);
+        for (int i = 0; i < 16; i++) want.u8[i] = spu::ops::shuffle_byte(a, b, c.u8[i]);
+        CHECK(same(spu::ops::shuffle(a, b, c), want));
+        int n = static_cast<int>(next() % 16);
+        for (int i = 0; i < 16; i++) want.u8[i] = a.u8[(i - n) & 15];
+        CHECK(same(spu::ops::move_bytes<true>(a, -n), want));
+        for (int i = 0; i < 16; i++) want.u8[i] = i >= n ? a.u8[i - n] : 0;
+        CHECK(same(spu::ops::move_bytes<false>(a, -n), want));
+        for (int i = 0; i < 16; i++) want.u8[i] = i + n < 16 ? a.u8[i + n] : 0;
+        CHECK(same(spu::ops::move_bytes<false>(a, n), want));
+    }
+}
+
+// fa, fs, fm, fma, fms, fnms (vector fast path) against the per-lane SPU float definitions.
+void test_float_lanes() {
+    auto t = std::make_unique<spu::Thread>();
+    uint64_t seed = 0x13198a2e03707344ull;
+    auto next = [&] { seed = seed * 6364136223846793005ull + 1442695040888963407ull; return static_cast<uint32_t>(seed >> 32); };
+    auto value = [&] {  // mostly ordinary floats, sometimes zero, denormal or the maximum exponent
+        uint32_t v = next(), kind = next() % 16;
+        if (kind == 0) return v & 0x80000000u;
+        if (kind == 1) return v & 0x807fffffu;
+        if (kind == 2) return v | 0x7f800000u;
+        return (v & 0x807fffffu) | ((100 + next() % 56) << 23);
+    };
+    using namespace spu::ops;
+    for (int iter = 0; iter < 20000; iter++) {
+        for (int r = 1; r <= 3; r++)
+            for (auto& w : t->gpr[r].u32) w = value();
+        const spu::Reg a = t->gpr[1], b = t->gpr[2], c = t->gpr[3];
+        auto lanes = [&](auto f) { spu::Reg r; for (int i = 0; i < 4; i++) r.f[i] = f(a.f[i], b.f[i], c.f[i]); return r; };
+        FA(*t, rr(0x2c4, 4, 1, 2));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float) { return spu_add(x, y); })));
+        FS(*t, rr(0x2c5, 4, 1, 2));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float) { return spu_add(x, -y); })));
+        FM(*t, rr(0x2c6, 4, 1, 2));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float) { return spu_mul(x, y); })));
+        FMA(*t, rrr(0xe, 4, 1, 2, 3));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float z) { return spu_fma(x, y, z); })));
+        FMS(*t, rrr(0xf, 4, 1, 2, 3));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float z) { return spu_fma(x, y, -z); })));
+        FNMS(*t, rrr(0xd, 4, 1, 2, 3));
+        CHECK(same(t->gpr[4], lanes([](float x, float y, float z) { return -spu_fma(x, y, -z); })));
+        if (failures) break;
+    }
+}
+
 }  // namespace
 
 int run_spu_tests() {
+    test_float_lanes();
+    test_byte_moves();
     test_interpreter();
     test_float_range();
     test_mfc();

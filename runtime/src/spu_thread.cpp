@@ -524,9 +524,17 @@ void Group::stop_all(uint32_t cause, int32_t status) {
 void thread_main(Thread& t) {
     rt::set_host_thread_name(t.group->name + "/" + t.name);
     rt::profile_set_guest_pc(&t.pc);
+    auto cpu_seconds = [] {
+        FILETIME created, exited, kernel, user;
+        if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;
+        return ((uint64_t{user.dwHighDateTime} << 32 | user.dwLowDateTime) +
+                (uint64_t{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime)) * 1e-7;
+    };
+    double cpu_start = cpu_seconds();
     run(t);
-    log("SPU thread 0x%x ends at 0x%05x (status 0x%x, %llu instructions)", t.id, t.pc, t.exit_status,
-        static_cast<unsigned long long>(t.executed.load()));
+    // The CPU time makes a benchmark of threads that always run the same code (the video decoder's).
+    log("SPU thread 0x%x ends at 0x%05x (status 0x%x, %llu instructions, %.2f s of CPU)", t.id, t.pc, t.exit_status,
+        static_cast<unsigned long long>(t.executed.load()), cpu_seconds() - cpu_start);
     std::lock_guard l(t.group->lock);
     t.exited = true;
     if (--t.group->running == 0) {
