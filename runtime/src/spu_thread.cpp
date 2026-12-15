@@ -3,7 +3,12 @@
 // DMA runs when the command is written, so tag groups are always complete. Lock-line atomics compare data
 // (like the PPU's lwarx/stwcx. here): putllc succeeds if the 128-byte line still holds what getllar read. The
 // write is done 8 bytes at a time with compare-and-swap, so a PPU store that lands in between makes it fail.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <time.h>
+#endif
+#include <thread>
 
 #include <algorithm>
 #include <chrono>
@@ -82,7 +87,7 @@ bool wait_channel(Thread& t, std::unique_lock<std::mutex>& lock, bool poll, Pred
         if (poll && spins < 64) {
             spins++;
             lock.unlock();
-            SwitchToThread();
+            std::this_thread::yield();
             lock.lock();
             continue;
         }
@@ -459,10 +464,10 @@ bool Thread::stop_and_signal(uint32_t code) {
     };
     switch (code) {
     case 0x001:
-        Sleep(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         return true;
     case kStopYield:
-        SwitchToThread();
+        std::this_thread::yield();
         return true;
     case kStopReceiveEvent: case kStopTryReceiveEvent: {
         uint32_t num = 0;
@@ -525,10 +530,16 @@ void thread_main(Thread& t) {
     rt::set_host_thread_name(t.group->name + "/" + t.name);
     rt::profile_set_guest_pc(&t.pc);
     auto cpu_seconds = [] {
+#ifdef _WIN32
         FILETIME created, exited, kernel, user;
         if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;
         return ((uint64_t{user.dwHighDateTime} << 32 | user.dwLowDateTime) +
                 (uint64_t{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime)) * 1e-7;
+#else
+        timespec ts{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return ts.tv_sec + ts.tv_nsec * 1e-9;
+#endif
     };
     double cpu_start = cpu_seconds();
     run(t);

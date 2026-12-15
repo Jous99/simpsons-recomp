@@ -14,6 +14,14 @@ enable_testing()
 add_library(ppu_runtime_headers INTERFACE)
 target_include_directories(ppu_runtime_headers INTERFACE runtime/include)
 
+if(ANDROID)
+    # Android (scripts\android.ps1): only the game, as libsimpsons.so for a NativeActivity. The host tools come
+    # from the Windows build: spu-recomp runs on the PC, and shaderc is built for arm64 from the NDK's sources.
+    enable_language(C)
+    set(SIMPSONS_HOST_SPU_RECOMP "" CACHE FILEPATH "spu-recomp built for the PC (build\\Release\\spu-recomp.exe)")
+    set(SIMPSONS_ANDROID_SHADERC_LIBS "" CACHE STRING "shaderc static libraries for arm64, in link order")
+    set(SIMPSONS_ANDROID_SHADERC_INCLUDE "" CACHE PATH "shaderc headers (the NDK's sources/third_party/shaderc/libshaderc/include)")
+else()
 add_subdirectory(recompiler)
 
 # Runtime pieces that can be tested without the game.
@@ -49,6 +57,7 @@ target_include_directories(rsx_shader_tool PRIVATE runtime/src)
 target_link_libraries(rsx_shader_tool PRIVATE Vulkan::shaderc_combined)
 target_compile_options(rsx_shader_tool PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_compile_definitions(rsx_shader_tool PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
 
 if(SIMPSONS_GENERATED_DIR)
     file(GLOB generated_sources CONFIGURE_DEPENDS "${SIMPSONS_GENERATED_DIR}/*.cpp")
@@ -59,10 +68,12 @@ if(SIMPSONS_GENERATED_DIR)
     target_compile_options(ppu_generated PRIVATE -Wno-unused-label -Wno-unused-variable -fbracket-depth=1024)
     # Line tables only: a host address maps to a line of the generated code, and each line is one guest
     # instruction, so fault reports can name the guest instruction.
-    target_compile_options(ppu_generated PRIVATE -gline-tables-only -gcodeview)
+    if(NOT ANDROID)
+        target_compile_options(ppu_generated PRIVATE -gline-tables-only -gcodeview)
+    endif()
 
-    # The runtime and the game: simpsons.exe <game folder>.
-    add_executable(simpsons
+    # The runtime and the game: simpsons.exe <game folder>, or libsimpsons.so on Android.
+    set(simpsons_sources
         runtime/src/main.cpp
         runtime/src/memory.cpp
         runtime/src/loader.cpp
@@ -89,6 +100,15 @@ if(SIMPSONS_GENERATED_DIR)
         runtime/src/spu_analysis.cpp
         runtime/src/spu_recompiled.cpp
     )
+    if(ANDROID)
+        set(glue "${ANDROID_NDK}/sources/android/native_app_glue")
+        add_library(simpsons SHARED ${simpsons_sources} runtime/src/android_main.cpp "${glue}/android_native_app_glue.c")
+        target_include_directories(simpsons PRIVATE "${glue}" "${SIMPSONS_ANDROID_SHADERC_INCLUDE}")
+        # The glue's entry point is only called by the system: keep it.
+        target_link_options(simpsons PRIVATE "-u" "ANativeActivity_onCreate")
+    else()
+        add_executable(simpsons ${simpsons_sources})
+    endif()
     target_compile_options(simpsons PRIVATE -Wall -Wextra -Wno-unused-parameter)
     # Vulkan structs are filled as {sType} with the rest zeroed on purpose.
     set_source_files_properties(runtime/src/vk_renderer.cpp PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
@@ -111,12 +131,17 @@ if(SIMPSONS_GENERATED_DIR)
             endif()
             list(APPEND spu_units_sources "${spu_units_dir}/spu_part_${n}.cpp")
         endforeach()
+        if(ANDROID)
+            set(spu_recomp "${SIMPSONS_HOST_SPU_RECOMP}")
+        else()
+            set(spu_recomp spu-recomp)
+        endif()
         add_custom_command(
             OUTPUT "${spu_units_dir}/stamp"
             BYPRODUCTS ${spu_units_sources}
-            COMMAND spu-recomp "${SIMPSONS_SPU_RECORDS}" "${spu_units_dir}"
+            COMMAND "${spu_recomp}" "${SIMPSONS_SPU_RECORDS}" "${spu_units_dir}"
             COMMAND "${CMAKE_COMMAND}" -E touch "${spu_units_dir}/stamp"
-            DEPENDS spu-recomp "${SIMPSONS_SPU_RECORDS}"
+            DEPENDS ${spu_recomp} "${SIMPSONS_SPU_RECORDS}"
             COMMENT "Compiling recorded SPU code to C++"
             VERBATIM)
         add_custom_target(spu_units_gen DEPENDS "${spu_units_dir}/stamp")
@@ -129,7 +154,12 @@ if(SIMPSONS_GENERATED_DIR)
         target_compile_definitions(simpsons PRIVATE SIMPSONS_SPU_UNITS)
         target_link_libraries(simpsons PRIVATE spu_generated)
     endif()
-    target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm ole32 xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
-    # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
-    target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
+    if(ANDROID)
+        target_link_libraries(simpsons PRIVATE ppu_generated android log vulkan aaudio
+                              "-Wl,--start-group" ${SIMPSONS_ANDROID_SHADERC_LIBS} "-Wl,--end-group")
+    else()
+        target_link_libraries(simpsons PRIVATE ppu_generated dbghelp winmm ole32 xinput user32 gdi32 Vulkan::Vulkan Vulkan::shaderc_combined)
+        # A PDB, so that fault reports name the guest functions (sub_XXXXXXXX) on the host call stack.
+        target_link_options(simpsons PRIVATE "LINKER:/DEBUG")
+    endif()
 endif()

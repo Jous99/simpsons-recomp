@@ -1,13 +1,17 @@
 // The window that shows the RSX display buffer, and PNG screenshots of it.
 //
 // With the Vulkan renderer (vk_renderer.cpp) the window only hosts the swapchain. Without it, the display buffer
-// in guest memory is copied by the CPU and drawn with GDI (StretchDIBits).
+// in guest memory is copied by the CPU and drawn with GDI (StretchDIBits). On Android the window is the
+// activity's (android_main.cpp), and only Vulkan draws to it.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -20,6 +24,9 @@ namespace rsx {
 
 namespace {
 
+WindowOptions g_options;
+
+#ifdef _WIN32
 struct Window {
     WindowOptions options;
     HWND hwnd = nullptr;
@@ -141,25 +148,34 @@ void window_thread(std::condition_variable* ready, std::mutex* ready_lock) {
     }
 }
 
+#endif
+
 void save_screenshot(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip);
 
 }  // namespace
 
 bool screenshot_due(uint64_t flip) {
-    return g_window.options.screenshot_dir && g_window.options.screenshot_every > 0 &&
-           flip % static_cast<uint64_t>(g_window.options.screenshot_every) == 0;
+    return g_options.screenshot_dir && g_options.screenshot_every > 0 &&
+           flip % static_cast<uint64_t>(g_options.screenshot_every) == 0;
 }
 
 void save_rgba_screenshot(const uint8_t* rgba, uint32_t width, uint32_t height, uint64_t flip) {
     char path[1024];
-    std::snprintf(path, sizeof(path), "%s/flip_%06llu.png", g_window.options.screenshot_dir,
+    std::snprintf(path, sizeof(path), "%s/flip_%06llu.png", g_options.screenshot_dir,
                   static_cast<unsigned long long>(flip));
     if (!write_png(path, rgba, width, height)) rt::log("cannot write %s", path);
 }
 
+#ifdef _WIN32
 void* window_handle() { return g_window.hwnd; }
 bool window_has_focus() { return g_window.hwnd && GetForegroundWindow() == g_window.hwnd; }
 void window_use_vulkan() { g_window.vulkan = true; }
+#else
+void* g_native_window = nullptr;
+void* window_handle() { return g_options.headless ? nullptr : g_native_window; }
+bool window_has_focus() { return true; }
+void window_use_vulkan() {}
+#endif
 
 namespace {
 
@@ -252,18 +268,23 @@ bool write_png(const char* path, const uint8_t* rgba, uint32_t width, uint32_t h
 }
 
 void window_init(const WindowOptions& options) {
+    g_options = options;
+    std::error_code ec;
+    if (options.screenshot_dir) std::filesystem::create_directories(options.screenshot_dir, ec);
+#ifdef _WIN32
     g_window.options = options;
-    if (options.screenshot_dir) CreateDirectoryA(options.screenshot_dir, nullptr);
     if (options.headless) return;
     std::condition_variable ready;
     std::mutex ready_lock;
     std::thread(window_thread, &ready, &ready_lock).detach();
     std::unique_lock lock(ready_lock);
     ready.wait(lock, [] { return g_window.hwnd != nullptr; });
+#endif
 }
 
 void present(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip) {
     if (screenshot_due(flip)) save_screenshot(pixels, width, height, pitch, flip);
+#ifdef _WIN32
     if (!g_window.hwnd) return;
     {
         std::lock_guard lock(g_window.lock);
@@ -277,6 +298,7 @@ void present(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t pi
         }
     }
     InvalidateRect(g_window.hwnd, nullptr, FALSE);
+#endif
 }
 
 }  // namespace rsx

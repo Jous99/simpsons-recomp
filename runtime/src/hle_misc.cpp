@@ -1,6 +1,6 @@
 // Smaller libraries: system utilities (video mode, system settings), clock, cellSync, and the online and
 // input functions that report "offline" or "nothing connected" for now.
-#include <windows.h>
+#include <thread>
 
 #include <chrono>
 #include <ctime>
@@ -67,7 +67,11 @@ void write_datetime(uint32_t addr, bool local) {
     auto now = std::chrono::system_clock::now();
     std::time_t t = std::chrono::system_clock::to_time_t(now);
     std::tm tm{};
+#ifdef _WIN32
     if (local) localtime_s(&tm, &t); else gmtime_s(&tm, &t);
+#else
+    if (local) localtime_r(&t, &tm); else gmtime_r(&t, &tm);
+#endif
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count() % 1000000;
     ppu::write16(addr, static_cast<uint16_t>(tm.tm_year + 1900));
     ppu::write16(addr + 2, static_cast<uint16_t>(tm.tm_mon + 1));
@@ -90,7 +94,13 @@ void cellRtcGetTime_t(ppu::Context& ctx) {  // (const CellRtcDateTime*, s64* tim
     tm.tm_hour = ppu::read16(a + 6);
     tm.tm_min = ppu::read16(a + 8);
     tm.tm_sec = ppu::read16(a + 10);
-    ppu::write64(arg32(ctx, 1), static_cast<uint64_t>(_mkgmtime(&tm)));
+    ppu::write64(arg32(ctx, 1), static_cast<uint64_t>(
+#ifdef _WIN32
+        _mkgmtime(&tm)
+#else
+        timegm(&tm)
+#endif
+        ));
     ctx.r[3] = CELL_OK;
 }
 
@@ -114,7 +124,7 @@ uint16_t take_ticket(uint32_t addr) {
 void cellSyncMutexLock(ppu::Context& ctx) {
     uint32_t addr = arg32(ctx, 0);
     uint16_t ticket = take_ticket(addr);
-    while (ppu::read16(addr) != ticket) SwitchToThread();
+    while (ppu::read16(addr) != ticket) std::this_thread::yield();
     ctx.r[3] = CELL_OK;
 }
 

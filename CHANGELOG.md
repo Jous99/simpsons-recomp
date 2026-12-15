@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Android: the runtime builds for arm64 with the NDK as a `NativeActivity` app (Vulkan on the activity's window,
+  AAudio, controller events), packaged by `scripts\android.cmd` without Gradle. Not run on a device yet.
+
 ## [0.4] - 2026-12-15
 
 - SPU: byte shuffles (`shufb`, quadword rotates and shifts) use SSE4.1/NEON vector instructions, and float

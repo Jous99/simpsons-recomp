@@ -4,8 +4,10 @@
 // and lets it go. Every <seconds> it prints, for each thread, how much CPU it used and the functions it was
 // found in most (recompiled guest functions show as sub_XXXXXXXX, with the guest instruction). Nothing is
 // symbolised while a thread is stopped: the sampler only copies the instruction pointer, so it cannot deadlock
-// on a lock the stopped thread holds.
+// on a lock the stopped thread holds. Windows only: elsewhere --profile says so and does nothing.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <mutex>
@@ -19,6 +21,14 @@
 namespace rt {
 
 int g_profile_seconds = 0;
+
+#ifndef _WIN32
+void profile_register_current_thread(const std::string&) {}
+void profile_set_guest_pc(const uint32_t*) {}
+void profile_start() {
+    if (g_profile_seconds > 0) log("--profile is only done on Windows");
+}
+#else
 
 namespace {
 
@@ -162,5 +172,7 @@ void profile_start() {
     if (g_profile_seconds <= 0) return;
     std::thread(sampler).detach();
 }
+
+#endif
 
 }  // namespace rt

@@ -12,9 +12,12 @@
 // --rsx-survey <folder> logs each new kind of draw and saves its programs there (see tools/rsx).
 //
 // <game folder> contains PS3_GAME. By default the executable is <game folder>\PS3_GAME\USRDIR\EBOOT.elf and the
-// writable data (saves, caches) goes to .\data.
+// writable data (saves, caches) goes to .\data. On Android, android_main.cpp builds the command line and calls
+// simpsons_main.
+#ifdef _WIN32
 #include <windows.h>
 #include <timeapi.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -26,11 +29,13 @@
 #include "rsx.h"
 #include "runtime.h"
 
-int main(int argc, char** argv) {
+int simpsons_main(int argc, char** argv) {
     namespace fs = std::filesystem;
+#ifdef _WIN32
     // The window size is in real pixels: without this, Windows scales the window up (and blurs it) on monitors
     // with display scaling above 100%.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
     if (argc < 2) {
         std::fprintf(stderr, "usage: simpsons <game folder> [--elf <EBOOT.elf>] [--data <folder>]\n");
         return 2;
@@ -87,7 +92,9 @@ int main(int argc, char** argv) {
     rsx::window_init(window);
     if (!no_vulkan && !rsx::renderer_init(window)) rt::log("no Vulkan: the display buffer is shown without the GPU");
 
+#ifdef _WIN32
     timeBeginPeriod(1);  // 1 ms sleeps: the game times frames and audio with short waits
+#endif
     rt::profile_start();
     rt::memory_init();
     rt::g_program = rt::load_program(elf);
@@ -105,4 +112,9 @@ int main(int argc, char** argv) {
         }).detach();
     }
     rt::run_main_thread();
+    return 0;
 }
+
+#ifndef __ANDROID__
+int main(int argc, char** argv) { return simpsons_main(argc, argv); }
+#endif

@@ -89,8 +89,11 @@ struct WindowOptions {
     int screenshot_every = 0;
 };
 void window_init(const WindowOptions& options);
-// The window's HWND (nullptr when headless).
+// The window's HWND, or ANativeWindow on Android (nullptr when headless).
 void* window_handle();
+#ifndef _WIN32
+extern void* g_native_window;  // the activity's ANativeWindow, set by android_main.cpp before the game starts
+#endif
 // True while the game window has the keyboard focus.
 bool window_has_focus();
 // The window stops painting the GDI picture: Vulkan presents to it.

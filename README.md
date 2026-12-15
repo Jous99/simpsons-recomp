@@ -39,8 +39,8 @@ Not done yet, and what that means in the game:
   that.
 - SPU code that the game has not run before is interpreted, which is slower: play, then rebuild, and it is
   compiled in.
-- **Android (the AYN Thor) is the next step and has not started running yet.** The runtime still uses Windows
-  for its window, sound, controller and threads.
+- **Android (the AYN Thor): the app builds (an APK for arm64) but has not been run on a device yet.** See
+  "Building for Android" below.
 
 The changes, version by version, are in [CHANGELOG.md](CHANGELOG.md); the findings behind them are in
 [docs/design.md](docs/design.md).
@@ -57,7 +57,7 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | SPU | Runs the game's SPU code: recompiled where it was recorded, interpreted elsewhere | `runtime/src/` (interpreter, MFC, LV2 SPU thread groups, dispatcher) and `recompiler/` (`spu-recomp`): playing records SPU code in `data/spu_cache/`, the next build compiles it in |
 | HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | `runtime/src/`: enough to play the first level |
 | RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | `runtime/src/`: command processor, shader decompilers, Vulkan 1.1 renderer; the movies, the menus and the first level are drawn (shadows, cartoon outlines, effects) at the game's 30 frames per second |
-| Android app | Gradle/NDK project: window, input, audio, file access | planned |
+| Android app | `NativeActivity` built with the NDK: Vulkan, AAudio, controller, files in the app's folder | builds, untested on a device |
 
 Where it helps, pieces are adapted from RPCS3 (GPL-2.0), which already describes PPU/SPU semantics, the system
 libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md).
@@ -145,6 +145,21 @@ when PowerShell scripts are disabled on the system. The system policy is not cha
 
 `report.txt` lists the functions found, how many instructions are translated and, by kind, what is not
 translated yet. The generated code is about 210 MB of C++ and compiles in about a minute on 16 threads.
+
+## Building (Android)
+
+Build the Windows game first (`scripts\build.cmd -Generated`). Then, with the Android SDK (NDK, build-tools and
+platform 36) in `%USERPROFILE%\Android\sdk` and a JDK 17 in `%USERPROFILE%\Android\jdk17`:
+
+```
+scripts\android.cmd                     # build\android\simpsons-recomp.apk (the first build also builds shaderc, ~10 min)
+scripts\android.cmd -Action Install     # install it on the device over USB (USB debugging on)
+scripts\android.cmd -Action PushGame    # copy game\<folder>\PS3_GAME to the device
+scripts\android.cmd -Action Log         # fetch the game's log.txt from the device
+```
+
+The game goes in `Android/data/space.joustech.simpsonsrecomp/files/game` on the device. The APK holds the
+recompiled game, like `simpsons.exe`: keep it for your own device and never share it.
 
 ## Releases
 

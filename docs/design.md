@@ -99,7 +99,7 @@ EBOOT.ELF ──► ppu-recomp ──► generated/*.cpp ──┐
 | `runtime/src/spu_*`, `lv2_spu.cpp` | SPU interpreter, channels, MFC DMA (done), then SPU recompiler |
 | `runtime/hle/` | One file per imported library, functions registered by NID |
 | `runtime/rsx/` | GCM command parser, RSX state, shader translation, Vulkan backend |
-| `android/` | Gradle project, `NativeActivity` or `GameActivity`, input, audio (AAudio), file access to the user's dump |
+| `android/` | `AndroidManifest.xml` of a `NativeActivity` with no Java code; `scripts/android.ps1` builds and packages it (section 10) |
 | `generated/` | Output of `ppu-recomp`. Derived from the game: ignored by git, never committed |
 
 Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit it came from.
@@ -121,7 +121,8 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
    thread group calls done (section 6); the intro movie decodes on the SPUs.*
 6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Done: command processor,
    program decompilers and a Vulkan 1.1 renderer; the logo movies and the front end menu are drawn (section 7).*
-7. **Android.** Same runtime built with the NDK; first frame on the Thor.
+7. **Android.** Same runtime built with the NDK; first frame on the Thor. *The runtime builds for arm64 and is
+   packaged as an APK (section 10); not run on the Thor yet.*
 8. **Performance**: SPU recompilation, shader cache, frame pacing. *Frame pacing done and the profiler in place
    (section 8); SPU recompilation is next.*
 
@@ -522,3 +523,32 @@ backwards, cross-faded into the next one played backwards, so both ends join wit
 them every 10 seconds. The jumps at block edges are now about as large as those inside the music (99th
 percentile 852 against 620, from 3453). Most of these skips came from the bursty consumption above, not from the
 SPU.
+
+## 10. Android
+
+The same runtime is built with the NDK (r30, Clang, `c++_static`) as `libsimpsons.so` for a `NativeActivity`
+(`android/AndroidManifest.xml`, no Java code), with the generated code and the recorded SPU code compiled for
+arm64 on the PC. `scripts\android.cmd` does it all: shaderc from the NDK's sources (`ndk-build`, once), CMake
+with the NDK toolchain, then `aapt2` for the manifest, the library added to the zip, `zipalign` and `apksigner`
+with a key made on the PC (`data\android`). There is no Gradle. The APK holds the recompiled game, so like
+`simpsons.exe` it is built from the user's copy and never distributed.
+
+What differs from Windows, all behind `#ifdef _WIN32` in the same files:
+
+| Part | Windows | Android |
+|---|---|---|
+| Guest memory | `VirtualAlloc` reserve and commit | `mmap(PROT_NONE)` and `mprotect`; a bitmap answers "committed?" |
+| Threads | `CreateThread`, 256 MB reserved stacks | `pthread_create` with 256 MB stacks |
+| Faults | vectored exception handler, DbgHelp stack walk | `sigaction` for SIGSEGV/SIGBUS/SIGILL/SIGFPE, `_Unwind_Backtrace` and `dladdr` |
+| Sleeps | high-resolution waitable timer | `clock_nanosleep` |
+| Window | Win32 window, Vulkan Win32 surface | the activity's `ANativeWindow`, Vulkan Android surface; identity pre-transform, so the system turns the picture |
+| Sound | WASAPI, 7.1 | AAudio, low-latency shared stream, stereo downmix |
+| Controller | XInput or the keyboard | key and motion events from the glue: face buttons by position (A = cross), sticks, triggers, D-pad as keys or hat |
+| Profiler, `--watch-write` | yes | not done |
+
+The SPU code already had NEON paths for its byte shuffles (`spu_ops.h`, `tbl`), so nothing x86 is left. The
+game folder goes in `Android/data/space.joustech.simpsonsrecomp/files/game` (the app's own folder: no storage
+permission, and `adb push` can fill it); saves and caches go to `files/data`, the log to `files/log.txt`, and
+extra options, one per line, can go in `files/options.txt`. Losing the window (home button, screen off) ends the
+game for now: the swapchain is not rebuilt for a new window.
+

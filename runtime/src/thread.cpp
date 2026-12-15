@@ -1,6 +1,13 @@
 // PPU threads (one host thread each), calls into guest code, and diagnostics for faults and traps.
+#ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
+#else
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unwind.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -29,7 +36,11 @@ struct Thread {
     bool started = false;
     bool done = false;
     uint64_t exit_value = 0;
+#ifdef _WIN32
     HANDLE handle = nullptr;
+#else
+    pthread_t handle{};
+#endif
 };
 
 namespace {
@@ -50,8 +61,9 @@ std::mutex g_sym_lock;
 bool g_symbols = false;
 
 // Host stacks are large: guest calls nest on the host stack, one host frame per guest frame.
-constexpr SIZE_T kHostStack = 256u << 20;
+constexpr size_t kHostStack = 256u << 20;
 
+#ifdef _WIN32
 // --watch-write: a hardware write breakpoint (debug register 0) on 4 bytes of guest memory, in this thread.
 void arm_watch() {
     if (!g_watch_write) return;
@@ -62,7 +74,17 @@ void arm_watch() {
     if (!SetThreadContext(GetCurrentThread(), &c)) log("--watch-write: cannot set the debug registers (%lu)", GetLastError());
 }
 
+#else
+void arm_watch() {
+    if (g_watch_write) log("--watch-write is only done on Windows");
+}
+#endif
+
+#ifdef _WIN32
 DWORD WINAPI thread_main(void* param) {
+#else
+void* thread_main(void* param) {
+#endif
     auto* th = static_cast<Thread*>(param);
     t_current = th;
     arm_watch();
@@ -83,6 +105,19 @@ DWORD WINAPI thread_main(void* param) {
     return 0;
 }
 
+// The guest registers as last stored (the generated code may still hold newer values in host registers).
+void print_guest_registers() {
+    if (!t_current) return;
+    const ppu::Context& g = *t_current->ctx;
+    for (int i = 0; i < 32; i += 4)
+        std::fprintf(stderr, "  r%-2d %016llx  r%-2d %016llx  r%-2d %016llx  r%-2d %016llx\n", i,
+                     static_cast<unsigned long long>(g.r[i]), i + 1, static_cast<unsigned long long>(g.r[i + 1]), i + 2,
+                     static_cast<unsigned long long>(g.r[i + 2]), i + 3, static_cast<unsigned long long>(g.r[i + 3]));
+    std::fprintf(stderr, "  lr %08llx  ctr %08llx\n", static_cast<unsigned long long>(g.lr),
+                 static_cast<unsigned long long>(g.ctr));
+}
+
+#ifdef _WIN32
 LONG CALLBACK fault_handler(EXCEPTION_POINTERS* info) {
     const EXCEPTION_RECORD* rec = info->ExceptionRecord;
     switch (rec->ExceptionCode) {
@@ -113,19 +148,26 @@ LONG CALLBACK fault_handler(EXCEPTION_POINTERS* info) {
     case EXCEPTION_INT_DIVIDE_BY_ZERO: log("FAULT: integer division by zero"); break;
     default: return EXCEPTION_CONTINUE_SEARCH;  // C++ exceptions and the like
     }
-    // The guest registers as last stored (the generated code may still hold newer values in host registers).
-    if (t_current) {
-        const ppu::Context& g = *t_current->ctx;
-        for (int i = 0; i < 32; i += 4)
-            std::fprintf(stderr, "  r%-2d %016llx  r%-2d %016llx  r%-2d %016llx  r%-2d %016llx\n", i,
-                         static_cast<unsigned long long>(g.r[i]), i + 1, static_cast<unsigned long long>(g.r[i + 1]), i + 2,
-                         static_cast<unsigned long long>(g.r[i + 2]), i + 3, static_cast<unsigned long long>(g.r[i + 3]));
-        std::fprintf(stderr, "  lr %08llx  ctr %08llx\n", static_cast<unsigned long long>(g.lr),
-                     static_cast<unsigned long long>(g.ctr));
-    }
+    print_guest_registers();
     print_backtrace(info->ContextRecord);
     exit_process(1);
 }
+#else
+void fault_handler(int sig, siginfo_t* info, void*) {
+    auto addr = static_cast<uint8_t*>(info->si_addr);
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        if (addr >= ppu::g_base && addr < ppu::g_base + 0x100000000ULL)
+            log("FAULT: guest access at unmapped address 0x%08llx", static_cast<unsigned long long>(addr - ppu::g_base));
+        else
+            log("FAULT: host access at %p (not guest memory)", static_cast<void*>(addr));
+    } else {
+        log("FAULT: signal %d at %p", sig, static_cast<void*>(addr));
+    }
+    print_guest_registers();
+    print_backtrace();
+    exit_process(1);
+}
+#endif
 
 uint32_t function_code(uint32_t opd) { return ppu::read32(opd); }
 uint32_t function_toc(uint32_t opd) { return ppu::read32(opd + 4); }
@@ -155,8 +197,18 @@ std::shared_ptr<Thread> new_thread(uint32_t opd, uint64_t arg, uint32_t stack_si
 
 void launch(Thread& th) {
     th.started = true;
+#ifdef _WIN32
     th.handle = CreateThread(nullptr, kHostStack, thread_main, &th, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (!th.handle) fatal("cannot create host thread for %s (error %lu)", th.name.c_str(), GetLastError());
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kHostStack);  // reserved, touched as it grows
+    int err = pthread_create(&th.handle, &attr, thread_main, &th);
+    pthread_attr_destroy(&attr);
+    if (err) fatal("cannot create host thread for %s (error %d)", th.name.c_str(), err);
+    pthread_setname_np(th.handle, th.name.substr(0, 15).c_str());
+#endif
 }
 
 }  // namespace
@@ -185,12 +237,12 @@ void fatal(const char* fmt, ...) {
 }
 
 // The guest address in the "/* XXXXXXXX ... */" comment of line `n` of a generated source file (0 if none).
-uint32_t guest_address_of_line(const char* file, DWORD n) {
+uint32_t guest_address_of_line(const char* file, uint32_t n) {
     std::FILE* f = std::fopen(file, "rb");
     if (!f) return 0;
     static char buf[1 << 16];
     uint32_t addr = 0;
-    DWORD current = 1;
+    uint32_t current = 1;
     while (std::fgets(buf, sizeof(buf), f)) {
         if (current == n) {
             const char* c = std::strstr(buf, "/* ");
@@ -203,6 +255,7 @@ uint32_t guest_address_of_line(const char* file, DWORD n) {
     return addr;
 }
 
+#ifdef _WIN32
 void print_backtrace(const void* context, void* thread) {
     std::lock_guard lock(g_sym_lock);
     HANDLE process = GetCurrentProcess();
@@ -285,6 +338,31 @@ std::string describe_code_address(uint64_t pc, uint32_t* guest) {
     std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(pc));
     return buf;
 }
+#else
+// Function names only (no line tables are read here, so no guest addresses).
+std::string describe_code_address(uint64_t pc, uint32_t* guest) {
+    if (guest) *guest = 0;
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_sname) return info.dli_sname;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(pc));
+    return buf;
+}
+
+void print_backtrace(const void*, void*) {
+    struct State { int n = 0; };
+    State st;
+    std::fprintf(stderr, "  host call stack (innermost first):\n");
+    _Unwind_Backtrace([](_Unwind_Context* c, void* arg) -> _Unwind_Reason_Code {
+        auto& st = *static_cast<State*>(arg);
+        uintptr_t pc = _Unwind_GetIP(c);
+        if (!pc || st.n >= 48) return _URC_END_OF_STACK;
+        std::fprintf(stderr, "    %2d  %s\n", st.n++, describe_code_address(pc, nullptr).c_str());
+        return _URC_NO_REASON;
+    }, &st);
+    std::fflush(stderr);
+}
+#endif
 
 // --- Threads -----------------------------------------------------------------------------------
 
@@ -341,7 +419,14 @@ uint64_t setup_tls() {
 }
 
 void run_main_thread() {
+#ifdef _WIN32
     AddVectoredExceptionHandler(1, fault_handler);
+#else
+    struct sigaction sa{};
+    sa.sa_sigaction = fault_handler;
+    sa.sa_flags = SA_SIGINFO;
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(sig, &sa, nullptr);
+#endif
 
     // Arguments: argv = { "/app_home/EBOOT.BIN", nullptr }, envp = { nullptr }.
     uint32_t strings = alloc_system(0x100, 16);
@@ -399,9 +484,14 @@ void dump_threads() {
     {
         std::lock_guard lock(g_threads_lock);
         for (auto& [id, th] : g_threads)
-            if (th->started && !th->done && th->handle) threads.push_back(th);
+            if (th->started && !th->done) threads.push_back(th);
     }
     std::fprintf(stderr, "--- %zu running guest threads ---\n", threads.size());
+#ifndef _WIN32
+    for (auto& th : threads)
+        std::fprintf(stderr, "thread %s (0x%llx), guest lr 0x%08llx\n", th->name.c_str(),
+                     static_cast<unsigned long long>(th->id), static_cast<unsigned long long>(th->ctx->lr));
+#else
     for (auto& th : threads) {
         if (SuspendThread(th->handle) == static_cast<DWORD>(-1)) {
             std::fprintf(stderr, "thread %s (0x%llx): cannot suspend it (error %lu)\n", th->name.c_str(),
@@ -420,6 +510,7 @@ void dump_threads() {
         }
         ResumeThread(th->handle);
     }
+#endif
     dump_spu_threads();
     rsx::dump_stats();
     print_call_stats();

@@ -2,18 +2,24 @@
 // each port every 256 / 48000 s, advancing the port's read index and notifying the game's event queues.
 //
 // Output goes to the default Windows audio device through WASAPI (shared mode). The device is given what the game
-// produces, 48 kHz 7.1 float, and Windows converts it to the device's own rate and speakers. A timer paces the
+// produces, 48 kHz 7.1 float, and Windows converts it to the device's own rate and speakers. On Android it goes
+// to AAudio, mixed down to stereo. A timer paces the
 // blocks, nudged to keep the device's queue half full, so the game never runs ahead of or behind the sound card.
 // --audio-dump writes a stereo WAV of everything played.
 //
 // Port data: big-endian floats, channels interleaved. 8-channel ports are in the WAVE 7.1 order (front left,
 // front right, centre, LFE, back left, back right, side left, side right); 2-channel ports are front left/right.
+#ifdef _WIN32
 #include <windows.h>
 // Before the audio headers: they declare their GUIDs with DEFINE_GUID.
 #include <initguid.h>
 #include <audioclient.h>
 #include <ksmedia.h>
 #include <mmdeviceapi.h>
+#else
+#include <aaudio/AAudio.h>
+#include <sys/resource.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -198,6 +204,7 @@ struct WavDump {
     }
 };
 
+#ifdef _WIN32
 // --- WASAPI ----------------------------------------------------------------------------------------
 
 template <class T>
@@ -294,10 +301,76 @@ struct Device {
     }
 };
 
+#else
+// --- AAudio ----------------------------------------------------------------------------------------
+
+struct Device {
+    AAudioStream* stream = nullptr;
+    uint32_t buffer_frames = 0;
+    uint32_t channels = 2;
+    uint32_t target = 0;  // frames to keep queued in the device (half its buffer)
+
+    bool open() {
+        AAudioStreamBuilder* b = nullptr;
+        if (AAudio_createStreamBuilder(&b) != AAUDIO_OK) return false;
+        AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setSampleRate(b, kRate);
+        AAudioStreamBuilder_setChannelCount(b, 2);
+        AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
+        AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
+        AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream);
+        AAudioStreamBuilder_delete(b);
+        if (r != AAUDIO_OK) { stream = nullptr; return false; }
+        // About 40 ms, as on Windows: room for a late block.
+        AAudioStream_setBufferSizeInFrames(stream, std::min<int32_t>(AAudioStream_getBufferCapacityInFrames(stream), 1920));
+        buffer_frames = static_cast<uint32_t>(AAudioStream_getBufferSizeInFrames(stream));
+        target = buffer_frames / 2;
+        if (AAudioStream_requestStart(stream) != AAUDIO_OK) { close(); return false; }
+        log("audio: AAudio, stereo, buffer %u frames, keeping %u queued (%.1f ms)", buffer_frames, target,
+            1000.0 * target / kRate);
+        return true;
+    }
+
+    void close() {
+        if (stream) {
+            AAudioStream_requestStop(stream);
+            AAudioStream_close(stream);
+        }
+        stream = nullptr;
+    }
+
+    // Frames queued in the device, or -1 if it is gone (headphones unplugged and the like).
+    int64_t queued() {
+        if (AAudioStream_getState(stream) == AAUDIO_STREAM_STATE_DISCONNECTED) return -1;
+        return std::max<int64_t>(0, AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream));
+    }
+
+    // Silence up to the target, so the paced blocks that follow have room to arrive late.
+    void prefill() {
+        static const float silence[kBlockSamples * kChannels] = {};
+        for (int64_t q = queued(); q >= 0 && q + kBlockSamples <= target; q += kBlockSamples)
+            if (!write(silence)) break;
+    }
+
+    bool write(const float* block8) {
+        float out[kBlockSamples * 2];
+        downmix(block8, out, kBlockSamples);
+        if (g_audio_volume != 1.0f)
+            for (float& v : out) v *= g_audio_volume;
+        return AAudioStream_write(stream, out, kBlockSamples, 0) == static_cast<int32_t>(kBlockSamples);
+    }
+};
+#endif
+
 void audio_thread() {
     set_host_thread_name("audio");
+#ifdef _WIN32
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#else
+    setpriority(PRIO_PROCESS, 0, -16);  // the audio priority Android gives its own mixers; ignored if refused
+#endif
     using clock = std::chrono::steady_clock;
     const auto period = std::chrono::nanoseconds(1'000'000'000LL * kBlockSamples / kRate);
 

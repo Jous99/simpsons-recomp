@@ -99,7 +99,9 @@ Context g_ctx;
 fs::path base_dir() { return host_path("/dev_hdd0/home/00000001/savedata"); }
 
 int64_t unix_time(fs::file_time_type t) {
-    auto sys = std::chrono::clock_cast<std::chrono::system_clock>(t);
+    // shortcut: no clock_cast in Android's libc++; going through now() of both clocks is good to a few microseconds.
+    auto sys = std::chrono::system_clock::now() + std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                                                       t - fs::file_time_type::clock::now());
     return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
 }
 

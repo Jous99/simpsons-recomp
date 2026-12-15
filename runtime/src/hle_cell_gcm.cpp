@@ -3,7 +3,9 @@
 //
 // The RSX itself (command processor, flips, window) is in rsx.cpp; flips and waits for flips are queued here as
 // commands in the game's command buffer, as libgcm does.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>

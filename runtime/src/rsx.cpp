@@ -9,11 +9,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "rsx.h"
 #include "runtime.h"
@@ -560,7 +563,8 @@ void start(const Setup& setup) {
 
 void set_survey_dir(const char* dir) {
     g_shader_dir = dir;
-    CreateDirectoryA(dir, nullptr);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
 }
 
 void set_display_buffer(uint32_t id, const DisplayBuffer& buffer) { g.display[id & 7] = buffer; }

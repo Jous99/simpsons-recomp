@@ -14,9 +14,13 @@
 //
 // Not done yet: cube and 3D textures, linear textures with mipmaps, inline vertex arrays, instancing (attribute
 // frequency), two-sided stencil, user clip planes, a blend state per MRT target.
+#ifdef _WIN32
 #include <windows.h>
-
 #define VK_USE_PLATFORM_WIN32_KHR
+#elif defined(__ANDROID__)
+#include <android/native_window.h>
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include <vulkan/vulkan.h>
 #include <shaderc/shaderc.h>
 
@@ -413,8 +417,12 @@ void create_swapchain() {
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform = caps.currentTransform;
+    // Identity where it can be: the system compositor turns the picture for a rotated screen.
+    info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                                           : caps.currentTransform;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & info.compositeAlpha))  // Android often offers only INHERIT
+        info.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
     info.presentMode = mode;
     info.clipped = VK_TRUE;
     info.oldSwapchain = g.swapchain;
@@ -441,6 +449,14 @@ void recreate_swapchain() {
 
 // --- Shaders and pipelines ----------------------------------------------------------------------------------
 
+FILE* open_file(const std::filesystem::path& path, const char* mode) {
+#ifdef _WIN32
+    return _wfopen(path.c_str(), mode[0] == 'r' ? L"rb" : L"wb");
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
 VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
     // SPIR-V already compiled in an earlier run (data/shader_cache, named by a hash of the GLSL): compiling the
     // shaders of an effect seen for the first time took up to 60 ms, a visible hitch.
@@ -450,7 +466,7 @@ VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
         std::snprintf(file, sizeof(file), "%s_%016llx.spv", vertex ? "vp" : "fp",
                       static_cast<unsigned long long>(hash_bytes(glsl.data(), glsl.size())));
         cached = rt::g_data_dir / "shader_cache" / file;
-        if (FILE* f = _wfopen(cached.c_str(), L"rb")) {
+        if (FILE* f = open_file(cached, "rb")) {
             std::vector<uint32_t> code(4096);
             size_t n = 0, got;
             while ((got = std::fread(code.data() + n, 4, code.size() - n, f)) > 0)
@@ -482,8 +498,8 @@ VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
             std::error_code ec;
             std::filesystem::create_directories(cached.parent_path(), ec);
             std::filesystem::path tmp = cached;
-            tmp += L".tmp";
-            if (FILE* f = _wfopen(tmp.c_str(), L"wb")) {
+            tmp += ".tmp";
+            if (FILE* f = open_file(tmp, "wb")) {
                 bool ok = std::fwrite(info.pCode, 1, info.codeSize, f) == info.codeSize;
                 ok = std::fclose(f) == 0 && ok;
                 if (ok) std::filesystem::rename(tmp, cached, ec);  // whole files only, even if the game is closed now
@@ -1437,7 +1453,7 @@ VkBool32 VKAPI_PTR debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severit
     return VK_FALSE;
 }
 
-bool init_vulkan(HWND hwnd) {
+bool init_vulkan(void* hwnd) {
     bool validation = std::getenv("SIMPSONS_VK_VALIDATION") != nullptr;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "simpsons-recomp";
@@ -1445,7 +1461,11 @@ bool init_vulkan(HWND hwnd) {
     std::vector<const char*> extensions, layers;
     if (hwnd) {
         extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+#ifdef _WIN32
         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+#else
+        extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#endif
     }
     if (validation) {
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -1470,10 +1490,16 @@ bool init_vulkan(HWND hwnd) {
         if (create) create(g.instance, &m, nullptr, &g.messenger);
     }
     if (hwnd) {
+#ifdef _WIN32
         VkWin32SurfaceCreateInfoKHR s{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         s.hinstance = GetModuleHandleW(nullptr);
-        s.hwnd = hwnd;
+        s.hwnd = static_cast<HWND>(hwnd);
         VK_CHECK(vkCreateWin32SurfaceKHR(g.instance, &s, nullptr, &g.surface));
+#else
+        VkAndroidSurfaceCreateInfoKHR s{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+        s.window = static_cast<ANativeWindow*>(hwnd);
+        VK_CHECK(vkCreateAndroidSurfaceKHR(g.instance, &s, nullptr, &g.surface));
+#endif
     }
 
     uint32_t count = 0;
@@ -1633,7 +1659,7 @@ void screenshot(Image& img, uint32_t width, uint32_t height, uint64_t flip) {
 
 bool renderer_init(const WindowOptions& options) {
     g.options = options;
-    HWND hwnd = static_cast<HWND>(window_handle());
+    void* hwnd = window_handle();
     if (!init_vulkan(hwnd)) return false;
     if (hwnd) window_use_vulkan();
     g.active = true;

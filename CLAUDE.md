@@ -26,7 +26,8 @@ findings and why things are the way they are live in `docs/design.md`: read the 
 | `tools/` | Python tools (standard library only), `tools/rsx/rsx_shader_tool.cpp` |
 | `tests/` | Python unittest on synthetic files |
 | `launcher/` | `SimpsonsLauncher.exe`: C# 5 + WPF, built by `launcher\build.cmd` with the .NET Framework `csc.exe` that ships with Windows |
-| `scripts/` | `build.ps1`, `recompile.ps1`, `launcher.ps1` (console launcher, and what the exe runs for builds), `update.ps1` |
+| `scripts/` | `build.ps1`, `recompile.ps1`, `launcher.ps1` (console launcher, and what the exe runs for builds), `update.ps1`, `android.ps1` (APK) |
+| `android/` | `AndroidManifest.xml`; the entry point is `runtime/src/android_main.cpp`. Platform code is `#ifdef _WIN32` in the same files (design.md section 10) |
 | `.github/workflows/release.yml` | Release on a `vX.Y[.Z]` tag (runs on GitHub through the push mirror) |
 
 ## Build and test

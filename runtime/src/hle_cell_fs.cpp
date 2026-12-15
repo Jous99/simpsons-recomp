@@ -1,5 +1,6 @@
 // cellFs (sys_fs): files of the game disc and the writable hard disk, mapped to host folders.
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -9,6 +10,11 @@
 #include "hle.h"
 
 namespace fs = std::filesystem;
+
+#ifdef _WIN32
+#define fseeko _fseeki64
+#define ftello _ftelli64
+#endif
 
 namespace rt {
 
@@ -66,13 +72,13 @@ void cellFsOpen(ppu::Context& ctx) {  // (path, flags, s32* fd, arg, size)
     std::error_code ec;
     bool exists = fs::exists(path, ec);
     uint32_t access = flags & O_ACCMODE;
-    const wchar_t* mode = L"rb";
+    const char* mode = "rb";
     if (access != 0 || (flags & (O_CREAT | O_TRUNC | O_APPEND))) {
         if ((flags & O_EXCL) && (flags & O_CREAT) && exists) { ctx.r[3] = CELL_EEXIST; return; }
         if (!exists && !(flags & O_CREAT)) { ctx.r[3] = CELL_ENOENT; log("cellFsOpen(%s): not found", guest.c_str()); return; }
-        if (flags & O_APPEND) mode = L"ab+";
-        else if ((flags & O_TRUNC) || !exists) mode = L"wb+";
-        else mode = L"rb+";
+        if (flags & O_APPEND) mode = "ab+";
+        else if ((flags & O_TRUNC) || !exists) mode = "wb+";
+        else mode = "rb+";
         fs::create_directories(path.parent_path(), ec);
     } else if (!exists) {
         log("cellFsOpen(%s): not found", guest.c_str());
@@ -80,7 +86,11 @@ void cellFsOpen(ppu::Context& ctx) {  // (path, flags, s32* fd, arg, size)
         return;
     }
     if (fs::is_directory(path, ec)) { ctx.r[3] = 0x80010012; return; }  // CELL_EISDIR
-    std::FILE* f = _wfopen(path.c_str(), mode);
+#ifdef _WIN32
+    std::FILE* f = _wfopen(path.c_str(), std::wstring(mode, mode + std::strlen(mode)).c_str());
+#else
+    std::FILE* f = std::fopen(path.c_str(), mode);
+#endif
     if (!f) { log("cellFsOpen(%s): cannot open %s", guest.c_str(), path.string().c_str()); ctx.r[3] = CELL_EIO; return; }
     auto file = std::make_unique<File>();
     file->file = f;
@@ -122,8 +132,8 @@ void cellFsLseek(ppu::Context& ctx) {  // (fd, s64 offset, s32 whence, u64* posi
     File* f = get(static_cast<int32_t>(ctx.r[3]));
     if (!f || !f->file) { ctx.r[3] = CELL_EBADF; return; }
     int whence = static_cast<int32_t>(ctx.r[5]) == 1 ? SEEK_CUR : static_cast<int32_t>(ctx.r[5]) == 2 ? SEEK_END : SEEK_SET;
-    if (_fseeki64(f->file, static_cast<int64_t>(ctx.r[4]), whence) != 0) { ctx.r[3] = CELL_EINVAL; return; }
-    if (arg32(ctx, 3)) ppu::write64(arg32(ctx, 3), static_cast<uint64_t>(_ftelli64(f->file)));
+    if (fseeko(f->file, static_cast<int64_t>(ctx.r[4]), whence) != 0) { ctx.r[3] = CELL_EINVAL; return; }
+    if (arg32(ctx, 3)) ppu::write64(arg32(ctx, 3), static_cast<uint64_t>(ftello(f->file)));
     ctx.r[3] = CELL_OK;
 }
 
@@ -133,10 +143,10 @@ void cellFsFstat(ppu::Context& ctx) {  // (fd, stat*)
     if (!f) { ctx.r[3] = CELL_EBADF; return; }
     uint64_t size = 0;
     if (f->file) {
-        int64_t pos = _ftelli64(f->file);
-        _fseeki64(f->file, 0, SEEK_END);
-        size = static_cast<uint64_t>(_ftelli64(f->file));
-        _fseeki64(f->file, pos, SEEK_SET);
+        int64_t pos = ftello(f->file);
+        fseeko(f->file, 0, SEEK_END);
+        size = static_cast<uint64_t>(ftello(f->file));
+        fseeko(f->file, pos, SEEK_SET);
     }
     write_stat(arg32(ctx, 1), f->directory, size);
     ctx.r[3] = CELL_OK;

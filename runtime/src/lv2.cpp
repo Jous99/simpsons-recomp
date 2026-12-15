@@ -2,7 +2,13 @@
 //
 // The game links its own libc, so memory, threads, synchronisation and time all arrive here. Kernel objects
 // share one lock; each object has its own condition variable for waiters.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <time.h>
+#endif
+#include <thread>
 
 #include <atomic>
 #include <chrono>
@@ -131,9 +137,13 @@ constexpr uint32_t kUserMemoryTotal = 0x0D500000;  // what a game sees on a reta
 
 void sleep_us(uint64_t us) {
     if (us == 0) {
-        SwitchToThread();
+        std::this_thread::yield();
         return;
     }
+#ifndef _WIN32
+    timespec ts{static_cast<time_t>(us / 1000000), static_cast<long>(us % 1000000 * 1000)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {}
+#else
     // One timer per thread, made on first use (Windows 10 1803+; plain Sleep before that).
     thread_local HANDLE timer =
         CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -146,6 +156,7 @@ void sleep_us(uint64_t us) {
         }
     }
     Sleep(static_cast<DWORD>((us + 999) / 1000));
+#endif
 }
 
 void sleep_until(std::chrono::steady_clock::time_point when) {
@@ -223,7 +234,7 @@ void lv2_syscall(ppu::Context& ctx) {
 
     // --- PPU threads ---
     case 41: exit_thread(ctx.r[3]);  // _sys_ppu_thread_exit
-    case 43: SwitchToThread(); result(CELL_OK); return;  // sys_ppu_thread_yield
+    case 43: std::this_thread::yield(); result(CELL_OK); return;  // sys_ppu_thread_yield
     case 44: {  // sys_ppu_thread_join(id, u64* exit_value)
         uint64_t value = 0;
         if (!join_thread(ctx.r[3], value)) { result(CELL_ESRCH); return; }
@@ -488,7 +499,7 @@ void lv2_syscall(ppu::Context& ctx) {
 
     // --- Time ---
     case 141: sleep_us(ctx.r[3]); result(CELL_OK); return;  // sys_timer_usleep
-    case 142: Sleep(static_cast<DWORD>(ctx.r[3] * 1000)); result(CELL_OK); return;           // sys_timer_sleep
+    case 142: std::this_thread::sleep_for(std::chrono::seconds(ctx.r[3])); result(CELL_OK); return;           // sys_timer_sleep
     case 144:  // sys_time_get_timezone(s32* timezone, s32* summertime)
         ppu::write32(arg32(ctx, 0), 0);
         ppu::write32(arg32(ctx, 1), 0);

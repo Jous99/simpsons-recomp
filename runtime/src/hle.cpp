@@ -1,5 +1,7 @@
 // System library functions (HLE): dispatch by NID, plus the functions that need more than "return CELL_OK".
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
 #include <chrono>
