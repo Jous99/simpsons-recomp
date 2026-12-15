@@ -280,6 +280,10 @@ private:
             if (out_.inputs & (1u << i)) s << "layout(location = " << i << ") in vec4 " << inputs[i] << ";\n";
         s << "layout(std140, set = 0, binding = 0) uniform VertexConstants { vec4 vc[468]; };\n";
         s << kDrawStateGlsl;
+        // The game draws the same geometry in several passes with a depth test of EQUAL or LEQUAL. Different vertex
+        // programs must give bit-identical positions for that, which only invariant promises: the Thor's compiler
+        // fused multiply-adds differently per shader, so later passes lost the depth test in stripes.
+        s << "invariant gl_Position;\n";
         for (int i = 0; i < 13; i++) s << "layout(location = " << i << ") out vec4 " << kVaryings[i] << ";\n";
         s << "\n" << kHelpersGlsl << "\n";
         for (int i = 0; i < 16; i++) s << "vec4 dst_reg" << i << " = vec4(0., 0., 0., 1.);\n";

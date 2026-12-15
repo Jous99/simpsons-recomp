@@ -6,6 +6,8 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Vertex shaders declare gl_Position invariant, so passes that redraw the same geometry with an EQUAL or LEQUAL
+  depth test match exactly. On the AYN Thor they did not: striped z-fighting on breakable objects.
 - Draws reuse their vertex and index lists instead of allocating them each time: the rsx thread in a fight went
   from 83% to 36% of a core on the PC.
 - Render passes order themselves after earlier passes and before later reads (subpass dependencies). On the AYN
