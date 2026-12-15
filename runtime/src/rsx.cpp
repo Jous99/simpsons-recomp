@@ -434,7 +434,9 @@ void fifo_thread() {
         uint32_t put = ppu::read32(control);
         uint32_t get = ppu::read32(control + 4);
         if (get == put) {
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            // rt::sleep_us, not sleep_for: on Windows sleep_for(200 us) lasts 1 to 2 ms, and the game waits
+            // for the RSX (labels, flips) several times a frame.
+            rt::sleep_us(100);
             continue;
         }
         uint32_t addr = io_address(get);
