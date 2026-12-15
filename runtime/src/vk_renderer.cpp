@@ -552,6 +552,20 @@ VkRenderPass render_pass(VkFormat color, uint32_t colors, VkFormat depth) {
     info.pAttachments = att;
     info.subpassCount = 1;
     info.pSubpasses = &sub;
+    // Passes on the same targets follow each other with no barrier (the layout does not change), so the pass
+    // must order itself after earlier writes and before later reads. Without this a tiling GPU (the Thor's
+    // Adreno) loads some screen tiles before the previous pass has stored them: bands of stale pixels and
+    // z-fighting stripes. NVIDIA happened to run them in order.
+    const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkAccessFlags access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    VkSubpassDependency deps[2] = {  // not by region: the next pass may read any pixel
+        {VK_SUBPASS_EXTERNAL, 0, stages, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, access, access, 0},
+        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, stages, access, access, 0},
+    };
+    info.dependencyCount = 2;
+    info.pDependencies = deps;
     VkRenderPass rp = VK_NULL_HANDLE;
     VK_CHECK(vkCreateRenderPass(g.device, &info, nullptr, &rp));
     g.render_passes[key] = rp;

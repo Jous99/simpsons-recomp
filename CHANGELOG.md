@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Render passes order themselves after earlier passes and before later reads (subpass dependencies). On the AYN
+  Thor, whose GPU draws the screen in tiles, fights split the picture into three vertical bands of stale pixels
+  and z-fighting stripes.
 - Point draws (debris, sparks and dust when something breaks) now get their size from `SET_POINT_SIZE` or the
   vertex program, and point sprites get their texture coordinates. Without a size the AYN Thor drew them huge:
   stripes and black blocks over half the screen. Found with the Vulkan validation layer on the device.
