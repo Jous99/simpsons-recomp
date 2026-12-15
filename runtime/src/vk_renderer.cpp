@@ -284,6 +284,15 @@ void destroy_image(Image& img) {
 Frame& frame() { return g.frames[g.frame_index]; }
 
 // Every transition waits for all earlier work: simple and correct, and the RSX draws are few.
+// SIMPSONS_VK_DEBUG: words that turn renderer parts off, to find which one a GPU-specific glitch comes from
+// (options.txt on Android). barrier: a full memory barrier before every pass. nortt: render targets are not
+// sampled. nodepthtex: depth buffers are not sampled. nopoints, nolines: those draws are skipped. noclear: clears
+// inside a pass are skipped. nobias: no polygon offset.
+bool debug_flag(const char* word) {
+    static const std::string flags = std::getenv("SIMPSONS_VK_DEBUG") ? std::getenv("SIMPSONS_VK_DEBUG") : "";
+    return !flags.empty() && flags.find(word) != std::string::npos;
+}
+
 void end_pass();
 
 void transition(VkCommandBuffer cmd, Image& img, VkImageLayout layout) {
@@ -683,7 +692,7 @@ VkPipeline pipeline(const PipelineDesc& d) {
     }
     rs.frontFace = d.front_face == 0x900 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     if (d.depth_bias || d.depth_bias_scale) {  // polygon offset: the same units as OpenGL's (and the RSX's)
-        rs.depthBiasEnable = VK_TRUE;
+        rs.depthBiasEnable = !debug_flag("nobias");
         std::memcpy(&rs.depthBiasConstantFactor, &d.depth_bias, 4);
         std::memcpy(&rs.depthBiasSlopeFactor, &d.depth_bias_scale, 4);
     }
@@ -874,6 +883,12 @@ void begin_pass(const Surface& sf) {
     if (g.in_pass && g.pass_key == key) return;
     end_pass();
     VkCommandBuffer cmd = frame().cmd;
+    if (debug_flag("barrier")) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
     VkFormat cf = sf.color ? sf.color->image.format : VK_FORMAT_UNDEFINED;
     VkFormat df = sf.depth ? sf.depth->image.format : VK_FORMAT_UNDEFINED;
     if (sf.color) transition(cmd, sf.color->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -1187,6 +1202,7 @@ BoundTexture texture(const GpuState& s, uint32_t i, uint32_t& dims) {
     // Render to texture.
     auto rt = g.color_targets.find(addr);
     if (rt != g.color_targets.end() && rt->second->last_used + 2 >= g.frame_number) {
+        if (debug_flag("nortt")) return none;
         RenderTarget* t = rt->second.get();
         if (t == g.pass_color || t == g.pass_mrt[0] || t == g.pass_mrt[1] || t == g.pass_mrt[2]) {
             report_once("a draw samples its own render target");
@@ -1202,6 +1218,7 @@ BoundTexture texture(const GpuState& s, uint32_t i, uint32_t& dims) {
     // A depth buffer: its depth, compared with the coordinate's z when the texture has a zfunc (shadow maps).
     auto dt = g.depth_targets.find(addr);
     if (dt != g.depth_targets.end() && dt->second->last_used + 2 >= g.frame_number) {
+        if (debug_flag("nodepthtex")) return none;
         RenderTarget* t = dt->second.get();
         transition(frame().cmd, t->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return {t->image.view, sampler(address_mode, filter, control0, 1, is_depth_texture(base_format) && (address_mode >> 28 & 7))};
@@ -1777,6 +1794,7 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
         if (att[n].aspectMask) n++;
     }
     if (!n) return;
+    if (debug_flag("noclear")) return;
     VkClearRect clear_rect{rect, 0, 1};
     vkCmdClearAttachments(frame().cmd, n, att, 1, &clear_rect);
 }
@@ -1830,6 +1848,7 @@ bool renderer_copy(uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_
 void renderer_draw(const GpuState& s, const DrawCall& d) {
     begin_frame();
     g.draws++;
+    if ((d.primitive == 1 && debug_flag("nopoints")) || (d.primitive >= 2 && d.primitive <= 4 && debug_flag("nolines"))) return;
     // Textures first: uploads and layout changes happen outside the render pass.
     uint32_t dims = 0;
     BoundTexture tex[16];
