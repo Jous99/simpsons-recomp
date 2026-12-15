@@ -18,12 +18,19 @@
 
 #include "runtime.h"
 
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+
 namespace rt {
 
 int g_profile_seconds = 0;
 
 #ifndef _WIN32
-void profile_register_current_thread(const std::string&) {}
+// Names the thread for top -H and simpleperf (the kernel keeps 15 characters, so keep the end: SPU_KERNEL_0).
+void profile_register_current_thread(const std::string& name) {
+    pthread_setname_np(pthread_self(), name.substr(name.size() > 15 ? name.size() - 15 : 0).c_str());
+}
 void profile_set_guest_pc(const uint32_t*) {}
 void profile_start() {
     if (g_profile_seconds > 0) log("--profile is only done on Windows");
