@@ -14,6 +14,37 @@ same runtime is used for development and debugging.
 > Arts, 20th Television or Sony Interactive Entertainment. "The Simpsons" is a trademark of 20th Television.
 > "PlayStation" and "PS3" are trademarks of Sony Interactive Entertainment Inc.
 
+## Project status
+
+Last updated December 2026, about 40 commits after the project started on 7 December 2026.
+
+**On Windows the game is playable through its first level.** Measured on a PC with an RTX 4070:
+
+| What | How it goes |
+|---|---|
+| Start-up | The logo movies (Fox, Gracie Films), the title screen and the menus play, with music and voices |
+| Story mode | The first cinematic plays and the first level, "Land of Chocolate", is played |
+| Graphics | The level is drawn as on the console: cel-shading outlines, shadows, effects, HUD. Speed is the game's own 30 frames per second |
+| Fighting | Walking, punching and breaking things work; the screen no longer goes black on hits |
+| Sound | Music, voices and effects through any Windows output (7.1 or stereo); about 1 block in 1900 is late |
+| Controls | Any XInput controller, or the keyboard (arrows, Enter, Z/X/A/S) |
+| Saves | Written to `data\dev_hdd0`, in the RPCS3 layout |
+| Launcher | `SimpsonsLauncher.exe`: first-time setup, builds, settings, updates |
+
+Not done yet, and what that means in the game:
+
+- Only the first level has been checked; later levels may use RSX features that are still missing (vertex shader
+  branches, instancing, cube and 3D textures).
+- The first time an effect appears there is a short hitch while its shader compiles; it is kept on disk after
+  that.
+- SPU code that the game has not run before is interpreted, which is slower: play, then rebuild, and it is
+  compiled in.
+- **Android (the AYN Thor) is the next step and has not started running yet.** The runtime still uses Windows
+  for its window, sound, controller and threads.
+
+The changes, version by version, are in [CHANGELOG.md](CHANGELOG.md); the findings behind them are in
+[docs/design.md](docs/design.md).
+
 ## How it works
 
 This is **not an emulator**. The PS3 PPU code is translated ahead of time to C++, compiled for ARM64 with the
