@@ -6,6 +6,8 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- `--language <en|es|fr|it|...>` sets the system language the game reads: `es` gives the Spanish voices, text and
+  movies of the PAL disc. On Android it goes in `files/options.txt`.
 - Android: the runtime builds for arm64 with the NDK as a `NativeActivity` app (Vulkan on the activity's window,
   AAudio, controller events), packaged by `scripts\android.cmd` without Gradle, with the launcher's donut as its icon. On the AYN Thor it plays the
   logo movies and the intro at 30 fps. `-Action PushGame` copies the game with `tar`, since `adb push` cannot make

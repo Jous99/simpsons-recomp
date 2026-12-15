@@ -1,13 +1,22 @@
 // Smaller libraries: system utilities (video mode, system settings), clock, cellSync, and the online and
 // input functions that report "offline" or "nothing connected" for now.
-#include <thread>
-
 #include <chrono>
+#include <cstring>
 #include <ctime>
+#include <thread>
 
 #include "hle.h"
 
 namespace rt {
+
+int g_language = 1;
+
+int language_from_code(const char* code) {
+    static const char* const codes[] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt", "ru"};
+    for (int i = 0; i < 9; ++i)
+        if (std::strcmp(code, codes[i]) == 0) return i;
+    return -1;
+}
 
 namespace {
 
@@ -17,7 +26,7 @@ void cellSysutilGetSystemParamInt(ppu::Context& ctx) {  // (id, s32* value)
     uint32_t id = arg32(ctx, 0);
     int32_t value = 0;
     switch (id) {
-    case 0x0111: value = 1; break;  // language: English
+    case 0x0111: value = g_language; break;  // language
     case 0x0112: value = 1; break;  // enter button: cross
     case 0x0114: value = 0; break;  // date format
     case 0x0115: value = 1; break;  // time format: 24 h

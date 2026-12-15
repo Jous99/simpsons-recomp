@@ -97,6 +97,10 @@ const char* current_thread_name();
 void set_host_thread_name(const std::string& name);
 // Sound output (hle_cell_audio.cpp): master volume 0..1, output on or off, WAV file of everything played.
 extern float g_audio_volume;
+// PS3 system language (CELL_SYSUTIL_LANG_*) the game reads: 1 English (default), 2 French, 3 Spanish, 5 Italian...
+extern int g_language;
+// --language <code>: en, es, fr, it, de, nl, pt, ru, ja; -1 for an unknown code.
+int language_from_code(const char* code);
 extern bool g_audio_enabled;
 extern std::string g_audio_dump;
 // Sleeps with sub-millisecond accuracy (a high-resolution waitable timer): Sleep() and std::this_thread sleeps

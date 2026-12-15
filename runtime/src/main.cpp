@@ -6,6 +6,8 @@
 // --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
 // --resolution <W>x<H> sets the window size (default 1280x720) and --fullscreen starts in borderless full screen
 // (Alt+Enter toggles it); the picture keeps its aspect ratio.
+// --language <en|es|fr|it|...> sets the system language the game reads (default en); the PAL disc has
+// English, Spanish, French and Italian voices and text.
 // Sound goes to the default output device (not with --headless or --no-audio); --volume <0-100> sets its level and
 // --audio-dump <file.wav> also writes everything played to a WAV file.
 // --no-vulkan leaves the GPU out (the RSX then only clears, copies and shows the display buffer).
@@ -69,6 +71,11 @@ int simpsons_main(int argc, char** argv) {
         else if (opt == "--resolution") {  // WIDTHxHEIGHT: the window size
             int w = 0, h = 0;
             if (std::sscanf(argv[i], "%dx%d", &w, &h) == 2 && w >= 320 && h >= 180) { window.width = w; window.height = h; }
+        }
+        else if (opt == "--language") {
+            int lang = rt::language_from_code(argv[i]);
+            if (lang >= 0) rt::g_language = lang;
+            else std::fprintf(stderr, "--language: unknown code %s (en, es, fr, it, de, nl, pt, ru, ja)\n", argv[i]);
         }
         else if (opt == "--volume") rt::g_audio_volume = std::clamp(std::atoi(argv[i]), 0, 100) / 100.0f;
         else if (opt == "--audio-dump") rt::g_audio_dump = argv[i];
