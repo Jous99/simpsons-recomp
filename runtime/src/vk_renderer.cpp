@@ -287,7 +287,9 @@ Frame& frame() { return g.frames[g.frame_index]; }
 // SIMPSONS_VK_DEBUG: words that turn renderer parts off, to find which one a GPU-specific glitch comes from
 // (options.txt on Android). barrier: a full memory barrier before every pass. nortt: render targets are not
 // sampled. nodepthtex: depth buffers are not sampled. nopoints, nolines: those draws are skipped. noclear: clears
-// inside a pass are skipped. nobias: no polygon offset.
+// inside a pass are skipped. nochannels: clears of some colour channels only (alpha) are skipped. clearimage:
+// clears are done outside the pass on the whole image (ignores the scissor). nobias:
+// no polygon offset.
 bool debug_flag(const char* word) {
     static const std::string flags = std::getenv("SIMPSONS_VK_DEBUG") ? std::getenv("SIMPSONS_VK_DEBUG") : "";
     return !flags.empty() && flags.find(word) != std::string::npos;
@@ -1764,7 +1766,7 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
     VkRect2D rect = scissor_rect(s, sf);
     if (!rect.extent.width || !rect.extent.height) return;
     if ((mask & 0xF0) && (mask & 0xF0) != 0xF0 && sf.color) {
-        clear_channels(sf, mask, reg(s, COLOR_CLEAR_VALUE), rect);
+        if (!debug_flag("nochannels")) clear_channels(sf, mask, reg(s, COLOR_CLEAR_VALUE), rect);
     } else if ((mask & 0xF0) && sf.color) {
         uint32_t v = reg(s, COLOR_CLEAR_VALUE);
         att[n] = {};
@@ -1795,6 +1797,19 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
     }
     if (!n) return;
     if (debug_flag("noclear")) return;
+    if (debug_flag("clearimage")) {  // clears outside the pass, with transfer commands
+        end_pass();
+        VkCommandBuffer cmd = frame().cmd;
+        for (uint32_t i = 0; i < n; i++) {
+            bool is_depth = att[i].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+            RenderTarget* t = is_depth ? sf.depth : (att[i].colorAttachment == 0 ? sf.color : sf.mrt[att[i].colorAttachment - 1]);
+            transition(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageSubresourceRange range{att[i].aspectMask, 0, 1, 0, 1};
+            if (is_depth) vkCmdClearDepthStencilImage(cmd, t->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &att[i].clearValue.depthStencil, 1, &range);
+            else vkCmdClearColorImage(cmd, t->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &att[i].clearValue.color, 1, &range);
+        }
+        return;
+    }
     VkClearRect clear_rect{rect, 0, 1};
     vkCmdClearAttachments(frame().cmd, n, att, 1, &clear_rect);
 }
