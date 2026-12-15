@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Android: sound plays. The system mixer disabled the stream because it started less than full; it is now filled
+  with silence before it starts, and holds 80 ms (the Thor mixes 20 ms at a time): 0 underruns.
+- Android: `files/options.txt` can set environment variables (`NAME=value`).
 - `--language <en|es|fr|it|...>` sets the system language the game reads: `es` gives the Spanish voices, text and
   movies of the PAL disc. On Android it goes in `files/options.txt`.
 - Android: the runtime builds for arm64 with the NDK as a `NativeActivity` app (Vulkan on the activity's window,

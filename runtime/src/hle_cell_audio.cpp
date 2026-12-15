@@ -319,13 +319,20 @@ struct Device {
         AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
         AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
         AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+        AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
+        // The Thor's mixer takes 20 ms at a time when it has no fast path: room for 80 ms.
+        AAudioStreamBuilder_setBufferCapacityInFrames(b, 3840);
         aaudio_result_t r = AAudioStreamBuilder_openStream(b, &stream);
         AAudioStreamBuilder_delete(b);
         if (r != AAUDIO_OK) { stream = nullptr; return false; }
-        // About 40 ms, as on Windows: room for a late block.
-        AAudioStream_setBufferSizeInFrames(stream, std::min<int32_t>(AAudioStream_getBufferCapacityInFrames(stream), 1920));
+        AAudioStream_setBufferSizeInFrames(stream, std::min<int32_t>(AAudioStream_getBufferCapacityInFrames(stream), 3840));
         buffer_frames = static_cast<uint32_t>(AAudioStream_getBufferSizeInFrames(stream));
         target = buffer_frames / 2;
+        // Fill the whole buffer before starting: the system mixer does not start a track that is less than full
+        // and disables it (the Thor played nothing). The queue then drains to the target and stays there.
+        static const float silence[kBlockSamples * 2] = {};
+        for (uint32_t n = 0; n < buffer_frames; n += kBlockSamples)
+            if (AAudioStream_write(stream, silence, std::min<int32_t>(kBlockSamples, buffer_frames - n), 0) <= 0) break;
         if (AAudioStream_requestStart(stream) != AAUDIO_OK) { close(); return false; }
         log("audio: AAudio, stereo, buffer %u frames, keeping %u queued (%.1f ms)", buffer_frames, target,
             1000.0 * target / kRate);

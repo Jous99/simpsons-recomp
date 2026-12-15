@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -44,10 +45,14 @@ void run_game(std::string files) {
         __android_log_print(ANDROID_LOG_ERROR, "simpsons", "no game in %s", game.c_str());
     }
     std::vector<std::string> args = {"simpsons", game, "--data", data};
-    // Extra options, one per line, in files/options.txt (for example --autopress 4).
+    // Extra options in files/options.txt, separated by spaces or lines (for example --language es). A NAME=value
+    // word sets an environment variable instead (for example SIMPSONS_AUTOPLAY=1).
     if (std::FILE* f = std::fopen((files + "/options.txt").c_str(), "r")) {
         char word[512];
-        while (std::fscanf(f, "%511s", word) == 1) args.push_back(word);
+        while (std::fscanf(f, "%511s", word) == 1) {
+            if (char* eq = word[0] != '-' ? std::strchr(word, '=') : nullptr) { *eq = 0; setenv(word, eq + 1, 1); }
+            else args.push_back(word);
+        }
         std::fclose(f);
     }
     std::vector<char*> argv;
