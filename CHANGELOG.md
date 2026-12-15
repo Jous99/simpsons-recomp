@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- A clear followed by a copy into the same image gets a barrier (the synchronisation validation layer found the
+  race). A recreated render target also drops its old sampling views: the Thor's driver reuses image handles,
+  so they read freed memory.
 - Vertex shaders declare gl_Position invariant, so passes that redraw the same geometry with an EQUAL or LEQUAL
   depth test match exactly. On the AYN Thor they did not: striped z-fighting on breakable objects.
 - Draws reuse their vertex and index lists instead of allocating them each time: the rsx thread in a fight went

@@ -287,7 +287,9 @@ Frame& frame() { return g.frames[g.frame_index]; }
 void end_pass();
 
 void transition(VkCommandBuffer cmd, Image& img, VkImageLayout layout) {
-    if (img.layout == layout) return;
+    // Same layout still needs a barrier when it is written (a clear then a copy into the same image raced: the
+    // synchronisation validation layer found it). Read-only layouts need none.
+    if (img.layout == layout && layout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) return;
     end_pass();  // no barriers inside the render pass
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -770,12 +772,21 @@ VkFormat color_format(uint32_t f) {
     }
 }
 
+std::unordered_map<uint64_t, std::unordered_map<uint32_t, VkImageView>> g_target_views;  // by image handle
+
 RenderTarget* target(bool depth, uint32_t address, uint32_t rsx_format, VkFormat format, uint32_t width, uint32_t height) {
     auto& map = depth ? g.depth_targets : g.color_targets;
     auto& slot = map[address];
     if (slot && (slot->image.format != format || slot->image.width < width || slot->image.height < height)) {
         flush_and_wait();  // recorded work may still use the framebuffers destroyed below
         frame().garbage.push_back(slot->image);
+        // Its sampling views go too: a new image can get the same handle (the Thor's driver reuses them), and
+        // the old views would then read freed memory.
+        auto views = g_target_views.find(reinterpret_cast<uint64_t>(slot->image.image));
+        if (views != g_target_views.end()) {
+            for (auto& v : views->second) vkDestroyImageView(g.device, v.second, nullptr);
+            g_target_views.erase(views);
+        }
         for (auto it = g.framebuffers.begin(); it != g.framebuffers.end();) {  // they may use the old view
             vkDestroyFramebuffer(g.device, it->second, nullptr);
             it = g.framebuffers.erase(it);
@@ -1104,8 +1115,6 @@ VkImageView view_for(Image& img, std::unordered_map<uint32_t, VkImageView>& view
     views[key] = view;
     return view;
 }
-
-std::unordered_map<uint64_t, std::unordered_map<uint32_t, VkImageView>> g_target_views;  // by image handle
 
 VkSampler sampler(uint32_t address, uint32_t filter, uint32_t control0, uint32_t levels, bool shadow = false) {
     uint64_t key = mix(mix(mix(address, filter), (static_cast<uint64_t>(control0 & 0x7FFFFFF0) << 8) | levels), shadow);
