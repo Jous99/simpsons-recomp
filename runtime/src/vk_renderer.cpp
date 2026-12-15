@@ -1315,9 +1315,13 @@ void fetch_attribute(uint32_t type, uint32_t size, const uint8_t* p, float out[4
 }
 
 // The vertex numbers a draw uses, in order, per range; restarts split strips into separate ranges.
+// Runs of vertex numbers, flat: run i is verts[ends[i-1] .. ends[i]). Reused across draws, so a draw allocates
+// nothing (per-draw vectors were a third of the rsx thread in a fight).
 struct VertexList {
-    std::vector<std::vector<uint32_t>> runs;
+    std::vector<uint32_t> verts, ends;
     uint32_t min = UINT32_MAX, max = 0;
+    void clear() { verts.clear(); ends.clear(); min = UINT32_MAX; max = 0; }
+    void end_run() { if (ends.empty() || ends.back() != verts.size()) ends.push_back(static_cast<uint32_t>(verts.size())); }
 };
 
 bool gather_vertices(const GpuState& s, const DrawCall& d, VertexList& out) {
@@ -1327,15 +1331,15 @@ bool gather_vertices(const GpuState& s, const DrawCall& d, VertexList& out) {
         uint32_t next = UINT32_MAX;
         for (size_t r = 0; r < d.range_count; r++) {
             const DrawRange& range = d.ranges[r];
-            if (range.first != next || out.runs.empty()) out.runs.emplace_back();
-            std::vector<uint32_t>& run = out.runs.back();
-            for (uint32_t i = 0; i < range.count; i++) run.push_back(range.first + i);
+            if (range.first != next) out.end_run();
+            for (uint32_t i = 0; i < range.count; i++) out.verts.push_back(range.first + i);
             next = range.first + range.count;
             if (range.count) {
                 out.min = std::min(out.min, range.first);
                 out.max = std::max(out.max, next - 1);
             }
         }
+        out.end_run();
         return true;
     }
     uint32_t dma = reg(s, INDEX_ARRAY_DMA);
@@ -1344,36 +1348,32 @@ bool gather_vertices(const GpuState& s, const DrawCall& d, VertexList& out) {
     bool restart = reg(s, RESTART_INDEX_ENABLE) & 1;
     uint32_t restart_index = reg(s, RESTART_INDEX);
     if (!base) return false;
-    std::vector<uint32_t> run;
     uint32_t next = UINT32_MAX;
     for (size_t r = 0; r < d.range_count; r++) {
-        if (d.ranges[r].first != next && !run.empty()) {
-            out.runs.push_back(std::move(run));
-            run.clear();
-        }
+        if (d.ranges[r].first != next) out.end_run();
         next = d.ranges[r].first + d.ranges[r].count;
         for (uint32_t i = 0; i < d.ranges[r].count; i++) {
             uint32_t at = d.ranges[r].first + i;
             uint32_t v = u16 ? ppu::read16(base + 2 * at) : ppu::read32(base + 4 * at);
             if (restart && v == restart_index) {
-                out.runs.push_back(std::move(run));
-                run.clear();
+                out.end_run();
                 continue;
             }
             out.min = std::min(out.min, v);
             out.max = std::max(out.max, v);
-            run.push_back(v);
+            out.verts.push_back(v);
         }
     }
-    out.runs.push_back(std::move(run));
+    out.end_run();
     return true;
 }
 
 // Every primitive type as a list (points, lines or triangles) of vertex numbers relative to `base`.
 VkPrimitiveTopology build_indices(uint32_t prim, const VertexList& vl, std::vector<uint32_t>& idx) {
     uint32_t b = vl.min;
-    for (const auto& run : vl.runs) {
-        size_t n = run.size();
+    for (size_t k = 0, start = 0; k < vl.ends.size(); start = vl.ends[k++]) {
+        const uint32_t* run = vl.verts.data() + start;
+        size_t n = vl.ends[k] - start;
         auto v = [&](size_t i) { return run[i] - b; };
         switch (prim) {
         case 1: for (size_t i = 0; i < n; i++) idx.push_back(v(i)); break;
@@ -1881,7 +1881,10 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     }
 
     // Vertices
-    VertexList vl;
+    static thread_local VertexList vl;
+    static thread_local std::vector<uint32_t> indices;
+    vl.clear();
+    indices.clear();
     if (!gather_vertices(s, d, vl) || vl.min > vl.max) { g.skipped_draws++; return; }
     uint32_t vertex_count = vl.max - vl.min + 1;
     if (vertex_count > (1u << 22)) {
@@ -1889,7 +1892,6 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
         g.skipped_draws++;
         return;
     }
-    std::vector<uint32_t> indices;
     VkPrimitiveTopology topology = build_indices(d.primitive, vl, indices);
     if (indices.empty()) { g.skipped_draws++; return; }
 
