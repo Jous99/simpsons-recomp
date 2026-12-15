@@ -6,6 +6,8 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+## [0.4] - 2026-12-15
+
 - SPU: byte shuffles (`shufb`, quadword rotates and shifts) use SSE4.1/NEON vector instructions, and float
   add/multiply/multiply-add check four lanes at once (the SPU float rules are unchanged; tests compare them
   with the per-lane definitions). The video decoder needs a third of the CPU it did (10.3 s to 3.0 s for the
