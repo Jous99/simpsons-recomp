@@ -53,7 +53,7 @@ void run_game(std::string files) {
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
-    std::exit(simpsons_main(static_cast<int>(args.size()), argv.data()));
+    rt::exit_process(simpsons_main(static_cast<int>(args.size()), argv.data()));
 }
 
 }  // namespace

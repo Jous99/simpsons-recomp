@@ -39,8 +39,8 @@ Not done yet, and what that means in the game:
   that.
 - SPU code that the game has not run before is interpreted, which is slower: play, then rebuild, and it is
   compiled in.
-- **Android (the AYN Thor): the app builds (an APK for arm64) but has not been run on a device yet.** See
-  "Building for Android" below.
+- **Android (the AYN Thor): the app runs.** On the Thor it plays the logo movies and the intro at 30 fps. Only
+  the start has been tried so far. See "Building (Android)" below.
 
 The changes, version by version, are in [CHANGELOG.md](CHANGELOG.md); the findings behind them are in
 [docs/design.md](docs/design.md).
@@ -57,7 +57,7 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | SPU | Runs the game's SPU code: recompiled where it was recorded, interpreted elsewhere | `runtime/src/` (interpreter, MFC, LV2 SPU thread groups, dispatcher) and `recompiler/` (`spu-recomp`): playing records SPU code in `data/spu_cache/`, the next build compiles it in |
 | HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | `runtime/src/`: enough to play the first level |
 | RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | `runtime/src/`: command processor, shader decompilers, Vulkan 1.1 renderer; the movies, the menus and the first level are drawn (shadows, cartoon outlines, effects) at the game's 30 frames per second |
-| Android app | `NativeActivity` built with the NDK: Vulkan, AAudio, controller, files in the app's folder | builds, untested on a device |
+| Android app | `NativeActivity` built with the NDK: Vulkan, AAudio, controller, files in the app's folder | runs the start of the game on the Thor |
 
 Where it helps, pieces are adapted from RPCS3 (GPL-2.0), which already describes PPU/SPU semantics, the system
 libraries and the RSX in detail. The plan is in [docs/design.md](docs/design.md).

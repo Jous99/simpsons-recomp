@@ -14,6 +14,7 @@
 
     <application
         android:label="Simpsons Recomp"
+        android:icon="@mipmap/ic_launcher"
         android:hasCode="false"
         android:isGame="true"
         android:appCategory="game"

@@ -122,7 +122,7 @@ Code adapted from RPCS3 keeps its license headers and a note of the RPCS3 commit
 6. **RSX.** Command parser and Vulkan backend on Windows until the first frame. *Done: command processor,
    program decompilers and a Vulkan 1.1 renderer; the logo movies and the front end menu are drawn (section 7).*
 7. **Android.** Same runtime built with the NDK; first frame on the Thor. *The runtime builds for arm64 and is
-   packaged as an APK (section 10); not run on the Thor yet.*
+   packaged as an APK (section 10); on the Thor it plays the logo movies and the intro at 30 fps.*
 8. **Performance**: SPU recompilation, shader cache, frame pacing. *Frame pacing done and the profiler in place
    (section 8); SPU recompilation is next.*
 
@@ -549,6 +549,11 @@ What differs from Windows, all behind `#ifdef _WIN32` in the same files:
 The SPU code already had NEON paths for its byte shuffles (`spu_ops.h`, `tbl`), so nothing x86 is left. The
 game folder goes in `Android/data/space.joustech.simpsonsrecomp/files/game` (the app's own folder: no storage
 permission, and `adb push` can fill it); saves and caches go to `files/data`, the log to `files/log.txt`, and
-extra options, one per line, can go in `files/options.txt`. Losing the window (home button, screen off) ends the
+extra options, one per line, can go in `files/options.txt`. `adb push` cannot make folders below the app's folder
+on Android 13 ("secure_mkdirs failed"), so `-Action PushGame` starts the app once (it makes its folder) and
+streams the game through `tar` over `adb exec-in`: 11 GB in about 8 minutes.
+
+First run on the Thor (Adreno 740, Android 13): Vulkan comes up with BC textures and D24S8, the Fox and Gracie
+Films movies play, and the intro runs at 29.7–29.9 flips/s; the SPU mixer was late for 4 of 1857 audio blocks. Losing the window (home button, screen off) ends the
 game for now: the swapchain is not rebuilt for a new window.
 

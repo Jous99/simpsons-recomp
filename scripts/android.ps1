@@ -57,9 +57,16 @@ if ($Action -eq "Install") {
 if ($Action -eq "PushGame") {
     if (-not $Game) { $Game = Get-ChildItem (Join-Path $Root "game") -Directory | Where-Object { Test-Path (Join-Path $_.FullName "PS3_GAME") } | Select-Object -First 1 -ExpandProperty FullName }
     if (-not $Game -or -not (Test-Path (Join-Path $Game "PS3_GAME"))) { throw "no game folder holding PS3_GAME (pass -Game)" }
-    $dest = "/sdcard/Android/data/$Package/files/game"
-    Invoke-Step "Making $dest" { & $adb shell mkdir -p $dest }
-    Invoke-Step "Copying $Game to the device (several GB: a few minutes)" { & $adb push (Join-Path $Game "PS3_GAME") $dest }
+    $files = "/sdcard/Android/data/$Package/files"
+    # The app makes its own folder on its first start: a folder made by adb is not the app's, and Android refuses
+    # adb push into folders below it ("secure_mkdirs failed"). So start it once, then stream the files with tar.
+    Invoke-Step "Starting the app once (it makes its folder)" { & $adb shell monkey -p $Package -c android.intent.category.LAUNCHER 1 | Out-Null }
+    Start-Sleep 4
+    Invoke-Step "Stopping it" { & $adb shell am force-stop $Package }
+    Invoke-Step "Making $files/game" { & $adb shell mkdir -p "$files/game" }
+    Write-Host "==> Copying $Game to the device (several GB: about 10 minutes)" -ForegroundColor Cyan
+    cmd /c "tar -cf - -C `"$Game`" PS3_GAME | `"$adb`" exec-in `"tar -xf - -C $files/game`""
+    if ($LASTEXITCODE -ne 0) { throw "Copying the game failed (exit code $LASTEXITCODE)" }
     return
 }
 if ($Action -eq "Log") {
@@ -114,8 +121,10 @@ $lib = Join-Path $Out "apk\lib\arm64-v8a\libsimpsons.so"
 New-Item -ItemType Directory -Force (Split-Path $lib) | Out-Null
 Invoke-Step "Stripping debug information" { & (Join-Path $llvm "bin\llvm-strip.exe") --strip-debug -o $lib (Join-Path $Out "libsimpsons.so") }
 $unsigned = Join-Path $Out "unsigned.apk"
-Invoke-Step "Packaging the manifest" {
-    & (Join-Path $buildTools "aapt2.exe") link -o $unsigned --manifest (Join-Path $Root "android\AndroidManifest.xml") -I $platform
+$res = Join-Path $Out "res.zip"
+Invoke-Step "Compiling the icon" { & (Join-Path $buildTools "aapt2.exe") compile --dir (Join-Path $Root "android\res") -o $res }
+Invoke-Step "Packaging the manifest and the icon" {
+    & (Join-Path $buildTools "aapt2.exe") link -o $unsigned --manifest (Join-Path $Root "android\AndroidManifest.xml") -I $platform $res
 }
 Invoke-Step "Adding the library" {
     python -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'a', zipfile.ZIP_DEFLATED); z.write(sys.argv[2], 'lib/arm64-v8a/libsimpsons.so'); z.close()" $unsigned $lib

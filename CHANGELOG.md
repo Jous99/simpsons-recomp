@@ -7,7 +7,9 @@ it publishes into the release notes.
 ## [Unreleased]
 
 - Android: the runtime builds for arm64 with the NDK as a `NativeActivity` app (Vulkan on the activity's window,
-  AAudio, controller events), packaged by `scripts\android.cmd` without Gradle. Not run on a device yet.
+  AAudio, controller events), packaged by `scripts\android.cmd` without Gradle, with the launcher's donut as its icon. On the AYN Thor it plays the
+  logo movies and the intro at 30 fps. `-Action PushGame` copies the game with `tar`, since `adb push` cannot make
+  folders inside the app's folder.
 
 ## [0.4] - 2026-12-15
 
