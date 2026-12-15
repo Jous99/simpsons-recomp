@@ -2,9 +2,9 @@
 // each port every 256 / 48000 s, advancing the port's read index and notifying the game's event queues.
 //
 // Output goes to the default Windows audio device through WASAPI (shared mode). The device is given what the game
-// produces, 48 kHz 7.1 float, and Windows converts it to the device's own rate and speakers. The device's clock
-// paces the blocks, so the game never runs ahead of or behind the sound card. Without a device (none plugged in,
-// --no-audio) a timer paces them instead. --audio-dump writes a stereo WAV of everything played.
+// produces, 48 kHz 7.1 float, and Windows converts it to the device's own rate and speakers. A timer paces the
+// blocks, nudged to keep the device's queue half full, so the game never runs ahead of or behind the sound card.
+// --audio-dump writes a stereo WAV of everything played.
 //
 // Port data: big-endian floats, channels interleaved. 8-channel ports are in the WAVE 7.1 order (front left,
 // front right, centre, LFE, back left, back right, side left, side right); 2-channel ports are front left/right.
@@ -212,7 +212,7 @@ struct Device {
     HANDLE event = nullptr;
     UINT32 buffer_frames = 0;
     uint32_t channels = 0;  // 8, or 2 when the device takes only stereo
-    uint32_t target = 0;    // frames to keep queued in the device
+    uint32_t target = 0;    // frames to keep queued in the device (half its buffer)
 
     bool open() {
         IMMDeviceEnumerator* devices = nullptr;
@@ -250,17 +250,14 @@ struct Device {
         release(devices);
         if (!ok) return false;
         if (!event) event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        REFERENCE_TIME period = 0;
-        client->GetDevicePeriod(&period, nullptr);
         if (FAILED(client->SetEventHandle(event)) || FAILED(client->GetBufferSize(&buffer_frames)) ||
             FAILED(client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render))) ||
             FAILED(client->Start())) {
             close();
             return false;
         }
-        // Keep about three blocks plus two device periods queued: low latency, no gaps.
-        uint32_t period_frames = static_cast<uint32_t>(period * kRate / 10000000);
-        target = std::min<uint32_t>(buffer_frames, 3 * kBlockSamples + 2 * period_frames);
+        // Keep the device's buffer half full: room for a late block and for the device taking a period at once.
+        target = buffer_frames / 2;
         log("audio: WASAPI, %u channels, buffer %u frames, keeping %u queued (%.1f ms)", channels, buffer_frames,
             target, 1000.0 * target / kRate);
         return true;
@@ -276,6 +273,13 @@ struct Device {
     int64_t queued() {
         UINT32 padding = 0;
         return SUCCEEDED(client->GetCurrentPadding(&padding)) ? padding : -1;
+    }
+
+    // Silence up to the target, so the paced blocks that follow have room to arrive late.
+    void prefill() {
+        static const float silence[kBlockSamples * kChannels] = {};
+        for (int64_t q = queued(); q >= 0 && q + kBlockSamples <= target; q += kBlockSamples)
+            if (!write(silence)) break;
     }
 
     bool write(const float* block8) {
@@ -308,23 +312,25 @@ void audio_thread() {
 
     while (g_audio.running) {
         if (have_device) {
-            WaitForSingleObject(dev.event, 100);
-            // Fill up to the target: the device's consumption decides when the game's blocks are played.
-            for (;;) {
-                int64_t q = dev.queued();
-                if (q < 0) {
-                    log("audio: the output device went away; reopening");
-                    dev.close();
-                    have_device = false;
-                    next = clock::now();
-                    retry = clock::now() + std::chrono::seconds(1);
-                    break;
-                }
-                if (q + kBlockSamples > dev.target) break;
-                consume_block(block);
-                dump.write(block);
-                if (!dev.write(block)) break;
+            // A timer paces the blocks, one every 5.3 ms, as the hardware does. Taking them as the device asks
+            // (two or more at once every 10 ms) made the game's SPU mixer skip about half of them.
+            sleep_until(next);
+            int64_t q = dev.queued();
+            if (q < 0) {
+                log("audio: the output device went away; reopening");
+                dev.close();
+                have_device = false;
+                next = clock::now();
+                retry = clock::now() + std::chrono::seconds(1);
+                continue;
             }
+            if (q < kBlockSamples) dev.prefill(), q = dev.queued();  // start, or the device ran dry
+            consume_block(block);
+            dump.write(block);
+            if (q + kBlockSamples <= dev.buffer_frames) dev.write(block);
+            // The device's clock and ours drift apart: run 1% fast or slow to keep its queue near the target.
+            int64_t t = dev.target;
+            next += q < t - kBlockSamples ? period * 99 / 100 : q > t + kBlockSamples ? period * 101 / 100 : period;
         } else {
             // No device: a timer paces the blocks; try to get a device back now and then.
             sleep_until(next);

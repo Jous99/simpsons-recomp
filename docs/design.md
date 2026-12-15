@@ -391,6 +391,19 @@ its fragment programs into local memory (millions of words in the first minutes)
 the depth clear value: the game never sets `NV4097_SET_ZSTENCIL_CLEAR_VALUE` and relies on its power-on value,
 0xFFFFFF00 (the far plane, as in RPCS3). The runtime started it at 0, so every draw failed LEQUAL.
 
+When Homer hits or breaks something, the world went black for a few seconds and only the HUD stayed. In those
+frames the game clears colour target A with mask `0x80`, alpha alone, after the scene is drawn.
+`vkCmdClearAttachments` has no channel mask, so the RGB went black as well. A clear of some channels only is now
+a full-screen triangle drawn with that colour write mask. Found with `SIMPSONS_AUTOPLAY=1` (after
+`--autopress-stop`, walk in turns and punch twice a second), screenshots every 15 flips and
+`SIMPSONS_RSX_TRACE_EVERY=15`, which traces the frames those screenshots show: of six HUD-only black frames, all
+had the alpha clear and no normal frame did. With the fix, three five-minute runs had none. The remaining black
+frames are the game's own fades, after "HA HA! You are lame." when Homer falls.
+
+Shaders are compiled with shaderc when first seen; the shaders of a new effect took 16-60 ms, a hitch (690 ms
+when the level loads). The SPIR-V is kept in `data/shader_cache`, named by a hash of the GLSL, so a later run
+loads it instead. Pipelines are not kept: the NVIDIA driver keeps its own cache, and they took 1-22 ms.
+
 The controller: right after `cellPadInit` the game reads `cellPadGetInfo` and records the ports already connected
 without raising its connect event; its player manager, created later, only learns of a pad from that event. On
 the hardware (and in RPCS3) the pad is noticed asynchronously after `cellPadInit`, so that first query sees no
@@ -483,11 +496,14 @@ jobs, and the music streams (`menu_mus.mus`, `loc_mus.mus`) are read by a PPU th
 
 `hle_cell_audio.cpp` plays the ports through WASAPI in shared mode, 48 kHz float, 7.1 when the device takes it
 (Windows mixes it down for stereo devices; the runtime does its own downmix if only stereo opens). The device's
-own clock paces the game: each time the device wants data, the audio thread consumes blocks (mixing every
-running port at its level, clearing the block and notifying the port's event queues, as the system does) until
-about three blocks plus two device periods are queued, some 20 ms. Without a device, or when it goes away, a
-timer consumes the blocks at the same rate so the game keeps running, and the device is opened again every
-two seconds. `--volume` scales only what goes to the device; `--no-audio` (and `--headless`) keep the timer.
+audio thread consumes one block every 5.3 ms on a timer (mixing every running port at its level, clearing the
+block and notifying the port's event queues, as the system does) and queues it in the device, aiming at half the
+device's buffer (20 ms); it runs 1 % fast or slow when the queue drifts from that, since the two clocks differ.
+At first the device's events paced the blocks: two or three at once every 10 ms. The game's mixer takes its write
+position from the read index, and with the index jumping it skipped about 875 blocks in 1877 (47 %) with a window
+open; headless runs, timer-paced, skipped 1-12, which is how it showed. Timer-paced with the device, it is 1-2 in
+1876, with no blocks dropped or underruns. Without a device, or when it goes away, the same timer runs on and the
+device is opened again every two seconds. `--volume` scales only what goes to the device; `--no-audio` (and `--headless`) keep the timer.
 `--audio-dump <file.wav>` writes the mix as 16-bit stereo, to check sound without listening.
 
 The first output was the menu music as a constant +1.0, the game's own clamp of its mixer output. The SPU's
@@ -504,4 +520,5 @@ never written. Waiting for it does not help: it never comes. In the menus 5-15 %
 5 ms holes. A skipped block (empty, between two with sound) is now filled with the previous block played
 backwards, cross-faded into the next one played backwards, so both ends join without a jump; the log counts
 them every 10 seconds. The jumps at block edges are now about as large as those inside the music (99th
-percentile 852 against 620, from 3453). A faster SPU is the real fix.
+percentile 852 against 620, from 3453). Most of these skips came from the bursty consumption above, not from the
+SPU.

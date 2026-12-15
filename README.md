@@ -22,10 +22,10 @@ Android NDK and linked against a runtime that replaces the PS3 system software:
 | Piece | What it does | Status |
 |---|---|---|
 | Inspector | Lists segments, imported libraries/functions and embedded SPU programs of the game's ELF | `tools/` (done) |
-| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: translates 100% of the game's instructions (integer, FPU, VMX, switch tables); not run yet |
+| PPU recompiler | Finds every function and translates PowerPC 64 + VMX into C++, one function per guest function | `recompiler/`: translates 100% of the game's instructions (integer, FPU, VMX, switch tables); the game runs from its output |
 | SPU | Runs the game's SPU code: recompiled where it was recorded, interpreted elsewhere | `runtime/src/` (interpreter, MFC, LV2 SPU thread groups, dispatcher) and `recompiler/` (`spu-recomp`): playing records SPU code in `data/spu_cache/`, the next build compiles it in |
-| HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | `runtime/src/`: enough to run the front end |
-| RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | `runtime/src/`: command processor, shader decompilers, Vulkan 1.1 renderer; the movies and the front end menu are drawn |
+| HLE libraries | Native versions of the PS3 libraries the game imports (`cellGcmSys`, `cellAudio`, `cellFs`, `cellPad`, `sysPrxForUser`…) | `runtime/src/`: enough to play the first level |
+| RSX → Vulkan | Turns the game's GCM command buffers and RSX shaders into Vulkan | `runtime/src/`: command processor, shader decompilers, Vulkan 1.1 renderer; the movies, the menus and the first level are drawn (shadows, cartoon outlines, effects) at the game's 30 frames per second |
 | Android app | Gradle/NDK project: window, input, audio, file access | planned |
 
 Where it helps, pieces are adapted from RPCS3 (GPL-2.0), which already describes PPU/SPU semantics, the system
@@ -99,11 +99,14 @@ build\Release\simpsons.exe "game\Simpsons Game, The" [--resolution 1920x1080] [-
 
 The log goes to the console. `--dump-after 30` prints where every thread (PPU and SPU) is after 30 seconds,
 `--dump-every 5` repeats that every 5 seconds, and `--autopress 4`
-presses START and cross in turns. Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
+presses START and cross in turns (`--autopress-stop 135` stops after 135 seconds, which leaves the game in the
+first level). Input: an XInput controller, or the keyboard (arrows, Enter = START, Z = cross,
 X = circle, A = square, S = triangle). The window shows what the game draws, rendered with Vulkan, and the sound plays
 on the default Windows output device (7.1, or mixed down to stereo). `--headless` (which is silent) runs without the window and `--screenshots <folder>` saves a PNG of every 60th flip;
 `--rsx-survey`, `--peek`, `--watch-write`, `--profile <seconds>` (where each thread spends its time) and `--audio-dump <file.wav>` are diagnostics (see [docs/design.md](docs/design.md)). The game
-plays its three logo movies, goes through its menus and into story mode (the first cinematic). Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
+plays its logo movies, its menus, the first cinematic and the first level ("Land of Chocolate") at 30 frames per
+second on a PC with an RTX 4070. Compiled shaders are kept in `data\shader_cache`, so an effect only hitches
+the first time it appears. Saves go to `data\dev_hdd0\home\00000001\savedata`, in the same layout as RPCS3, so save folders can be
 copied between the two.
 
 The `.cmd` launchers run the `.ps1` scripts with `-ExecutionPolicy Bypass` for that run only, so they work even

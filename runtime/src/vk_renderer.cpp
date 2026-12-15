@@ -21,12 +21,12 @@
 #include <shaderc/shaderc.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <filesystem>
 #include <unordered_map>
 #include <vector>
 
@@ -442,6 +442,28 @@ void recreate_swapchain() {
 // --- Shaders and pipelines ----------------------------------------------------------------------------------
 
 VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
+    // SPIR-V already compiled in an earlier run (data/shader_cache, named by a hash of the GLSL): compiling the
+    // shaders of an effect seen for the first time took up to 60 ms, a visible hitch.
+    std::filesystem::path cached;
+    if (!rt::g_data_dir.empty()) {
+        char file[48];
+        std::snprintf(file, sizeof(file), "%s_%016llx.spv", vertex ? "vp" : "fp",
+                      static_cast<unsigned long long>(hash_bytes(glsl.data(), glsl.size())));
+        cached = rt::g_data_dir / "shader_cache" / file;
+        if (FILE* f = _wfopen(cached.c_str(), L"rb")) {
+            std::vector<uint32_t> code(4096);
+            size_t n = 0, got;
+            while ((got = std::fread(code.data() + n, 4, code.size() - n, f)) > 0)
+                if ((n += got) == code.size()) code.resize(2 * n);
+            std::fclose(f);
+            VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            info.codeSize = 4 * n;
+            info.pCode = code.data();
+            VkShaderModule module = VK_NULL_HANDLE;
+            if (n > 5 && code[0] == 0x07230203 && vkCreateShaderModule(g.device, &info, nullptr, &module) == VK_SUCCESS)
+                return module;
+        }
+    }
     shaderc_compile_options_t options = shaderc_compile_options_initialize();
     shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_1);
     shaderc_compile_options_set_optimization_level(options, shaderc_optimization_level_performance);
@@ -456,6 +478,18 @@ VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
         info.codeSize = shaderc_result_get_length(result);
         info.pCode = reinterpret_cast<const uint32_t*>(shaderc_result_get_bytes(result));
         VK_CHECK(vkCreateShaderModule(g.device, &info, nullptr, &module));
+        if (!cached.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(cached.parent_path(), ec);
+            std::filesystem::path tmp = cached;
+            tmp += L".tmp";
+            if (FILE* f = _wfopen(tmp.c_str(), L"wb")) {
+                bool ok = std::fwrite(info.pCode, 1, info.codeSize, f) == info.codeSize;
+                ok = std::fclose(f) == 0 && ok;
+                if (ok) std::filesystem::rename(tmp, cached, ec);  // whole files only, even if the game is closed now
+                else std::filesystem::remove(tmp, ec);
+            }
+        }
     } else {
         g.shader_failures++;
         log("Vulkan renderer: %s does not compile:\n%s\n%s", name, shaderc_result_get_error_message(result), glsl.c_str());
@@ -1608,6 +1642,48 @@ bool renderer_init(const WindowOptions& options) {
 
 bool renderer_active() { return g.active; }
 
+namespace {
+// A colour clear of some channels only (the game clears alpha alone when it hits or breaks something):
+// vkCmdClearAttachments writes all four, so draw a full-screen triangle with a colour write mask instead.
+void clear_channels(const Surface& sf, uint32_t mask, uint32_t value, const VkRect2D& rect) {
+    static VkShaderModule vs = VK_NULL_HANDLE;
+    static std::unordered_map<uint32_t, VkShaderModule> fs_for_value;
+    if (!vs)
+        vs = compile("#version 450\nvoid main() { gl_Position = vec4(vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2) * 2.0 - 1.0, 0.0, 1.0); }\n",
+                     true, 0xC1EA4);
+    VkShaderModule& fs = fs_for_value[value];
+    if (!fs) {
+        char glsl[512];
+        std::snprintf(glsl, sizeof(glsl),
+                      "#version 450\nlayout(location = 0) out vec4 c0; layout(location = 1) out vec4 c1;\n"
+                      "layout(location = 2) out vec4 c2; layout(location = 3) out vec4 c3;\n"
+                      "void main() { c0 = c1 = c2 = c3 = vec4(%u, %u, %u, %u) / 255.0; }\n",
+                      (value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF, value >> 24);
+        fs = compile(glsl, false, 0xC1EA40000ull + value);
+    }
+    if (!vs || !fs) return;
+    PipelineDesc pd{};
+    pd.vs = vs;
+    pd.fs = fs;
+    pd.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    pd.pass = g.pass;
+    pd.has_color = true;
+    pd.colors = sf.colors;
+    pd.has_depth = sf.depth != nullptr;
+    pd.has_stencil = sf.depth && sf.depth->rsx_format == 2;
+    pd.color_mask = (mask & 0x10 ? 0x00FF0000u : 0) | (mask & 0x20 ? 0x0000FF00u : 0) | (mask & 0x40 ? 0x000000FFu : 0) |
+                    (mask & 0x80 ? 0xFF000000u : 0);
+    VkPipeline pipe = pipeline(pd);
+    if (!pipe) return;
+    VkCommandBuffer cmd = frame().cmd;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    VkViewport viewport{0, 0, static_cast<float>(g.pass_width), static_cast<float>(g.pass_height), 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &rect);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+}
+}  // namespace
+
 void renderer_clear(const GpuState& s, uint32_t mask) {
     begin_frame();
     Surface sf = surface(s, true);
@@ -1618,9 +1694,12 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
     begin_pass(sf);
     VkClearAttachment att[5];
     uint32_t n = 0;
-    if ((mask & 0xF0) && sf.color) {
+    VkRect2D rect = scissor_rect(s, sf);
+    if (!rect.extent.width || !rect.extent.height) return;
+    if ((mask & 0xF0) && (mask & 0xF0) != 0xF0 && sf.color) {
+        clear_channels(sf, mask, reg(s, COLOR_CLEAR_VALUE), rect);
+    } else if ((mask & 0xF0) && sf.color) {
         uint32_t v = reg(s, COLOR_CLEAR_VALUE);
-        if ((mask & 0xF0) != 0xF0) report_once("colour clears of some channels only clear all of them");
         att[n] = {};
         att[n].aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         att[n].colorAttachment = 0;
@@ -1648,9 +1727,8 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
         if (att[n].aspectMask) n++;
     }
     if (!n) return;
-    VkClearRect rect{scissor_rect(s, sf), 0, 1};
-    if (!rect.rect.extent.width || !rect.rect.extent.height) return;
-    vkCmdClearAttachments(frame().cmd, n, att, 1, &rect);
+    VkClearRect clear_rect{rect, 0, 1};
+    vkCmdClearAttachments(frame().cmd, n, att, 1, &clear_rect);
 }
 
 namespace {
@@ -2022,7 +2100,9 @@ void renderer_flip(uint32_t address, uint32_t width, uint32_t height, uint32_t p
     if (g.trace) log("trace: flip %llu shows 0x%x (%s)", static_cast<unsigned long long>(flip), address,
                      it != g.color_targets.end() ? "render target" : "guest memory");
     static const uint64_t trace_flip = std::getenv("SIMPSONS_RSX_TRACE") ? std::strtoull(std::getenv("SIMPSONS_RSX_TRACE"), nullptr, 10) : 0;
-    g.trace = trace_flip && flip == trace_flip;
+    // SIMPSONS_RSX_TRACE_EVERY=<n>: also the frame before every nth flip, to match --screenshot-every <n>.
+    static const uint64_t trace_every = std::getenv("SIMPSONS_RSX_TRACE_EVERY") ? std::strtoull(std::getenv("SIMPSONS_RSX_TRACE_EVERY"), nullptr, 10) : 0;
+    g.trace = (trace_flip && flip == trace_flip) || (trace_every && (flip + 1) % trace_every == 0);
     if (!presented) submit_frame(false);
     next_frame();
 

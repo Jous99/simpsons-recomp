@@ -10,6 +10,13 @@ it publishes into the release notes.
   add/multiply/multiply-add check four lanes at once (the SPU float rules are unchanged; tests compare them
   with the per-lane definitions). The video decoder needs a third of the CPU it did (10.3 s to 3.0 s for the
   first movie), kernel 0 about half. The SPU code is built for x86-64-v2 (any x86-64 CPU since about 2009).
+- Graphics: the world no longer goes black for a few seconds when Homer hits or breaks something (a clear of the
+  alpha channel alone cleared the colour too).
+- Sound: with the game window open, about half of the game's sound blocks were skipped (crackles); now 1-2 in
+  1876. The blocks are taken at a steady pace instead of in bursts.
+- Compiled shaders are kept in `data\shader_cache`: an effect hitches only the first time it appears.
+- Diagnostics: `SIMPSONS_RSX_TRACE_EVERY=<n>` traces the frames `--screenshot-every <n>` saves;
+  `SIMPSONS_AUTOPLAY=1` walks and punches after `--autopress-stop`, to test fights unattended.
 - Graphics: the levels are drawn. The first level was black but for the HUD; it now shows with its shadows and
   cartoon outlines at 30 frames per second. The renderer does depth textures (shadow maps, and the depth buffer
   read as colour by the post-processing), several colour targets at once (MRT), polygon offset, NV3089 copies

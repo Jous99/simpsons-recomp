@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <xinput.h>
 
+#include <cstdlib>
+
 #include "hle.h"
 #include "rsx.h"
 
@@ -102,6 +104,13 @@ State read_pad() {
         uint64_t ms = GetTickCount64() - start, period = 1000ull * g_autopress_seconds;
         if (ms % period < 150) s.digital1 |= (ms / period) % 2 ? 0 : kStart;
         if (ms % period < 150 && (ms / period) % 2) s.digital2 |= kCross;
+    } else if (g_autopress_seconds > 0 && std::getenv("SIMPSONS_AUTOPLAY")) {
+        // After --autopress-stop, for testing fights: walk (turning every 2 s) and punch (square) twice a second.
+        uint64_t ms = GetTickCount64() - start;
+        static const uint8_t dirs[4][2] = {{128, 0}, {255, 128}, {128, 255}, {0, 128}};
+        s.lx = dirs[(ms / 2000) % 4][0];
+        s.ly = dirs[(ms / 2000) % 4][1];
+        if (ms % 500 < 100) s.digital2 |= kSquare;
     }
     return s;
 }
