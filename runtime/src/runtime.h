@@ -136,6 +136,7 @@ bool spu_syscall(ppu::Context& ctx, uint64_t n);
 void dump_spu_threads();
 // Input: when above 0, the pad presses START and cross in turns every so many seconds (unattended test runs).
 extern int g_autopress_seconds;
+extern int g_autopress_stop_seconds;  // --autopress-stop: no more presses after this many seconds
 // Runs the host function registered at guest code address `addr`, if there is one.
 bool call_host_function(ppu::Context& ctx, uint32_t addr);
 const char* nid_name(uint32_t nid);

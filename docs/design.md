@@ -367,8 +367,29 @@ What the front end uses, from `--rsx-survey`: two vertex programs and three frag
 quads, triangle strips and triangle lists; attributes of float2/float3 positions, UB colours and float2
 coordinates; DXT3 and DXT5 textures (up to 2048x1024), 8-bit linear video planes and a 16x16 A8R8G8B8 one;
 blending and depth tests. The logo movies, the title screen and the "press START" screen render correctly
-(screenshots checked at several points). Not done yet: colour targets B to D (the game sets target `0x19` once
-at start-up), depth textures, cube/3D textures, inline vertex arrays, instancing.
+(screenshots checked at several points). Not done yet: cube/3D textures, inline vertex arrays, instancing.
+
+### What a level draws
+
+The first level ("Land of Chocolate") came out black but for the HUD. `SIMPSONS_RSX_TRACE=<flip>` logs every
+clear, draw and copy of the frame after that flip (targets, textures, depth state); with `--autopress-stop
+<seconds>` the run stops pressing buttons and stays in the level. One frame:
+
+1. Two shadow maps: depth-only passes into 1024x1024 and 2048x2048 Z24S8 buffers, with polygon offset
+   (scale 0.001, bias 30000 or 9000).
+2. A depth pass of the scene (colour mask 0), then the scene again with colour targets A and B (`0x13`, MRT) and
+   depth test LEQUAL. Its fragment programs sample the shadow maps as `DEPTH24_D8` textures with a compare
+   function (`TEXTURE_ADDRESS` bits 28-30): `sampler2DShadow`, the reference is the coordinate's z.
+3. NV3089 copies A and B into two textures (two strips each, 1024 and 256 pixels wide).
+4. Post-processing: two blur passes and a full-screen pass that reads the copies and the scene's depth buffer
+   as A8R8G8B8 (the 24 depth bits as bytes, RPCS3's `convert_z24x8_to_rgba8`) and draws the outlines.
+5. HUD and text.
+
+Each of these needed something new: depth textures, MRT, NV3089 copies on the GPU (a copy whose source is a render
+target makes its destination one), polygon offset, and NV308A, through which the game writes the constants of
+its fragment programs into local memory (millions of words in the first minutes). The black screen itself was
+the depth clear value: the game never sets `NV4097_SET_ZSTENCIL_CLEAR_VALUE` and relies on its power-on value,
+0xFFFFFF00 (the far plane, as in RPCS3). The runtime started it at 0, so every draw failed LEQUAL.
 
 The controller: right after `cellPadInit` the game reads `cellPadGetInfo` and records the ports already connected
 without raising its connect event; its player manager, created later, only learns of a pad from that event. On

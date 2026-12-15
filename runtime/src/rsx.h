@@ -65,6 +65,9 @@ bool renderer_init(const WindowOptions& options);
 bool renderer_active();
 void renderer_draw(const GpuState& state, const DrawCall& draw);
 void renderer_clear(const GpuState& state, uint32_t mask);
+// Copies `width` x `height` 32-bit pixels from a render target to `dst` (made a render target too); false if the
+// source is not a render target.
+bool renderer_copy(uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch, uint32_t width, uint32_t height);
 // Shows the display buffer at `address` (and saves a screenshot when one is due).
 void renderer_flip(uint32_t address, uint32_t width, uint32_t height, uint32_t pitch, uint64_t flip);
 // Prints the renderer's counters (part of the thread dump).

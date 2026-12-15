@@ -11,6 +11,7 @@
 namespace rt {
 
 int g_autopress_seconds = 0;
+int g_autopress_stop_seconds = 0;
 
 namespace {
 
@@ -96,8 +97,8 @@ State read_pad() {
     State s = read_xinput(connected);
     if (!connected) s = read_keyboard();
     // Unattended runs: press START and then cross for a moment, in turns, every g_autopress_seconds.
-    if (g_autopress_seconds > 0) {
-        static const auto start = GetTickCount64();
+    static const auto start = GetTickCount64();
+    if (g_autopress_seconds > 0 && (!g_autopress_stop_seconds || GetTickCount64() - start < 1000ull * g_autopress_stop_seconds)) {
         uint64_t ms = GetTickCount64() - start, period = 1000ull * g_autopress_seconds;
         if (ms % period < 150) s.digital1 |= (ms / period) % 2 ? 0 : kStart;
         if (ms % period < 150 && (ms / period) % 2) s.digital2 |= kCross;

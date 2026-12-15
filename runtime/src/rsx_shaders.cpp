@@ -50,7 +50,13 @@ const char kHelpersGlsl[] =
     "vec4 _builtin_divsq(vec4 a, float b) { return mix(a, a / sqrt(abs(b)), greaterThan(abs(a), vec4(0.))); }\n"
     "#define _builtin_rcp(x) (1. / (x))\n"
     "#define _builtin_rsq(x) (1. / sqrt(abs(x)))\n"
-    "#define _builtin_normalize(x) (length(x) > 0. ? normalize(x) : (x))\n";
+    "#define _builtin_normalize(x) (length(x) > 0. ? normalize(x) : (x))\n"
+    // A D24S8 depth buffer read with an 8-bit RGBA format: the 24 depth bits as bytes, in the order RPCS3 uses
+    // (convert_z24x8_to_rgba8; stencil left at 0).
+    "vec4 z24_to_rgba8(float d) {\n"
+    "\tuint v = uint(round(d * 16777215.));\n"
+    "\treturn vec4(float((v >> 8) & 255u), float(v & 255u), 0., float(v >> 16)) / 255.;\n"
+    "}\n";
 
 const char* const kVaryings[] = {"diff_color", "spec_color", "fog_c", "tc0", "tc1", "tc2", "tc3",
                                  "tc4",        "tc5",        "tc6",   "tc7", "tc8", "tc9"};
@@ -310,7 +316,8 @@ bool any_constant(const uint8_t* p) {
 
 class FragmentDecompiler {
 public:
-    FragmentDecompiler(FragmentShader& out, uint32_t control, uint32_t dims) : out_(out), control_(control), dims_(dims) {}
+    FragmentDecompiler(FragmentShader& out, uint32_t control, uint32_t dims, uint32_t shadow, uint32_t depth_rgba)
+        : out_(out), control_(control), dims_(dims), shadow_(shadow), depth_rgba_(depth_rgba) {}
 
     void run(const uint8_t* ucode) {
         ucode_ = ucode;
@@ -360,7 +367,7 @@ public:
 
 private:
     FragmentShader& out_;
-    uint32_t control_, dims_;
+    uint32_t control_, dims_, shadow_, depth_rgba_;
     const uint8_t* ucode_ = nullptr;
     uint32_t at_ = 0;
     uint32_t dst = 0, src0 = 0, src1 = 0, src2 = 0;
@@ -572,6 +579,11 @@ private:
         else if (!std::strcmp(func, "txl")) call = "textureLod($t, " + coord + ", $1.x)";
         else if (!std::strcmp(func, "txb")) call = "texture($t, " + coord + ", $1.x)";
         else call = "textureGrad($t, " + coord + ", $1" + coord.substr(2) + ", $2" + coord.substr(2) + ")";
+        // Depth compare: the reference is the coordinate's z (divided by w for TXP), as on the RSX.
+        if (dim == 0 && (shadow_ >> unit & 1))
+            call = !std::strcmp(func, "txp") ? "vec4(texture($t, vec3($0.xy / $0.w, $0.z / $0.w)))"
+                                             : "vec4(texture($t, vec3($0.xy, $0.z)))";
+        else if (depth_rgba_ >> unit & 1) call = "z24_to_rgba8(" + call + ".x)";
         if (bits(dst, 21, 1)) call = "(" + call + " * 2. - 1.)";
         set_dst(call);
     }
@@ -694,7 +706,7 @@ private:
         for (uint32_t i = 0; i < 16; i++) {
             if (!(out_.textures & (1u << i))) continue;
             uint32_t dim = (dims_ >> (2 * i)) & 3;
-            const char* type = dim == 0 ? "sampler2D" : dim == 1 ? "samplerCube" : dim == 2 ? "sampler3D" : "sampler1D";
+            const char* type = dim == 0 && (shadow_ >> i & 1) ? "sampler2DShadow" : dim == 0 ? "sampler2D" : dim == 1 ? "samplerCube" : dim == 2 ? "sampler3D" : "sampler1D";
             s << "layout(set = 0, binding = " << 3 + i << ") uniform " << type << " tex" << i << ";\n";
         }
         for (int i = 0; i < 4; i++) s << "layout(location = " << i << ") out vec4 ocol" << i << ";\n";
@@ -733,9 +745,10 @@ VertexShader decompile_vertex_program(const uint32_t* vp, uint32_t start) {
     return out;
 }
 
-FragmentShader decompile_fragment_program(const uint8_t* ucode, uint32_t control, uint32_t texture_dims) {
+FragmentShader decompile_fragment_program(const uint8_t* ucode, uint32_t control, uint32_t texture_dims, uint32_t shadow,
+                                         uint32_t depth_rgba) {
     FragmentShader out;
-    FragmentDecompiler(out, control, texture_dims).run(ucode);
+    FragmentDecompiler(out, control, texture_dims, shadow, depth_rgba).run(ucode);
     return out;
 }
 

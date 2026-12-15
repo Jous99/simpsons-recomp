@@ -42,8 +42,11 @@ struct FragmentShader {
 };
 
 // `ucode` is the program as stored in memory (big-endian words with their halves swapped). `control` is
-// SET_SHADER_CONTROL; `texture_dims` gives 2 bits per texture unit (0 = 2D, 1 = cube, 2 = 3D, 3 = 1D).
-FragmentShader decompile_fragment_program(const uint8_t* ucode, uint32_t control, uint32_t texture_dims = 0);
+// SET_SHADER_CONTROL; `texture_dims` gives 2 bits per texture unit (0 = 2D, 1 = cube, 2 = 3D, 3 = 1D). Units in
+// `shadow` sample a depth buffer with a depth compare (sampler2DShadow); units in `depth_rgba` read a D24S8 depth
+// buffer as 8-bit RGBA (the depth bytes).
+FragmentShader decompile_fragment_program(const uint8_t* ucode, uint32_t control, uint32_t texture_dims = 0,
+                                          uint32_t shadow = 0, uint32_t depth_rgba = 0);
 
 // Size in bytes of a fragment program (embedded constants included), and a hash of its instructions that leaves
 // the constants out, so that patching a constant keeps the same shader.

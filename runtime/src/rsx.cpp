@@ -91,6 +91,22 @@ enum : uint32_t {
     NV0039_LINE_COUNT = 0x2320,
     NV0039_FORMAT = 0x2324,
     NV0039_BUFFER_NOTIFY = 0x2328,
+    NV3062_SET_CONTEXT_DMA_IMAGE_DESTIN = 0x6188,
+    NV3062_SET_COLOR_FORMAT = 0x6300,
+    NV3062_SET_PITCH = 0x6304,  // source pitch in the low 16 bits, destination pitch in the high 16
+    NV3062_SET_OFFSET_DESTIN = 0x630C,
+    NV3089_SET_CONTEXT_DMA_IMAGE = 0xC184,
+    NV3089_SET_COLOR_FORMAT = 0xC300,
+    NV3089_IMAGE_OUT_POINT = 0xC310,  // x in the low 16 bits, y in the high 16
+    NV3089_IMAGE_OUT_SIZE = 0xC314,   // width in the low 16 bits, height in the high 16
+    NV3089_DS_DX = 0xC318,            // 12.20 fixed point
+    NV3089_DT_DY = 0xC31C,
+    NV3089_IMAGE_IN_SIZE = 0xC400,
+    NV3089_IMAGE_IN_FORMAT = 0xC404,  // pitch in the low 16 bits
+    NV3089_IMAGE_IN_OFFSET = 0xC408,
+    NV3089_IMAGE_IN = 0xC40C,         // starts the transfer
+    NV308A_POINT = 0xA304,     // x in the low 16 bits, y in the high 16
+    NV308A_COLOR = 0xA400,     // up to 1792 words of pixels
     GCM_FLIP_COMMAND = 0xFEAC,
 };
 
@@ -235,6 +251,46 @@ void copy_buffer() {
     }
     for (uint32_t i = 0; i < lines; i++)
         std::memmove(ppu::host(out + pitch_out * static_cast<int32_t>(i)), ppu::host(in + pitch_in * static_cast<int32_t>(i)), length);
+}
+
+// NV308A: the CPU writes pixels into memory through the command buffer, into the NV3062 destination. The game
+// patches the constants of its fragment programs this way (millions of words in the first minutes of play);
+// without it the lit scenes came out black.
+void inline_pixel(uint32_t index, uint32_t value) {
+    uint32_t format = reg(NV3062_SET_COLOR_FORMAT);
+    if (format != 0xA && format != 0xB) {  // A8R8G8B8, Y32: one pixel per word; R5G6B5 (4) is not used yet
+        static bool reported = false;
+        if (!reported) log("RSX: NV308A pixels in format 0x%x are not supported", format);
+        reported = true;
+        return;
+    }
+    uint32_t point = reg(NV308A_POINT);
+    uint32_t x = (point & 0xFFFF) + index, y = point >> 16, pitch = reg(NV3062_SET_PITCH) >> 16;
+    uint32_t dst = address(reg(NV3062_SET_CONTEXT_DMA_IMAGE_DESTIN), reg(NV3062_SET_OFFSET_DESTIN) + y * pitch + x * 4);
+    if (dst) ppu::write32(dst, value);
+}
+
+// NV3089: copies a rectangle into the NV3062 destination. The game copies its colour targets A and B into textures
+// every frame (in strips at most 1024 pixels wide) for the post-processing pass; the renderer does it on the GPU
+// when the source is a render target. Only 1:1 copies of 32-bit pixels so far.
+void blit() {
+    g.copies++;
+    uint32_t in_size = reg(NV3089_IMAGE_IN_SIZE), out_size = reg(NV3089_IMAGE_OUT_SIZE), out_point = reg(NV3089_IMAGE_OUT_POINT);
+    uint32_t width = std::min(in_size & 0xFFFF, out_size & 0xFFFF), height = std::min(in_size >> 16, out_size >> 16);
+    uint32_t format = reg(NV3062_SET_COLOR_FORMAT);
+    if (reg(NV3089_DS_DX) != 0x100000 || reg(NV3089_DT_DY) != 0x100000 || (format != 0xA && format != 0xB)) {
+        static bool reported = false;
+        if (!reported) log("RSX: NV3089 copy with scaling or format 0x%x is not supported", format);
+        reported = true;
+        return;
+    }
+    uint32_t src_pitch = reg(NV3089_IMAGE_IN_FORMAT) & 0xFFFF, dst_pitch = reg(NV3062_SET_PITCH) >> 16;
+    uint32_t src = address(reg(NV3089_SET_CONTEXT_DMA_IMAGE), reg(NV3089_IMAGE_IN_OFFSET));
+    uint32_t dst = address(reg(NV3062_SET_CONTEXT_DMA_IMAGE_DESTIN), reg(NV3062_SET_OFFSET_DESTIN)) +
+                   (out_point >> 16) * dst_pitch + (out_point & 0xFFFF) * 4;
+    if (!src || !dst || !width || !height) return;
+    if (renderer_active() && renderer_copy(src, src_pitch, dst, dst_pitch, width, height)) return;
+    for (uint32_t y = 0; y < height; y++) std::memmove(ppu::host(dst + y * dst_pitch), ppu::host(src + y * src_pitch), width * 4);
 }
 
 void flip(uint32_t id) {
@@ -422,7 +478,10 @@ void execute(uint32_t method, uint32_t arg) {
         break;
     case NV0039_BUFFER_NOTIFY: copy_buffer(); break;
     case GCM_FLIP_COMMAND: flip(arg); break;
-    default: break;
+    case NV3089_IMAGE_IN: blit(); break;
+    default:
+        if (method >= NV308A_COLOR && method < NV308A_COLOR + 1792 * 4) inline_pixel((method - NV308A_COLOR) / 4, arg);
+        break;
     }
 }
 
@@ -493,6 +552,9 @@ void start(const Setup& setup) {
     // Power-on scissor: the whole 4096x4096 range.
     g.regs[NV4097_SET_SCISSOR_HORIZONTAL >> 2] = 4096u << 16;
     g.regs[NV4097_SET_SCISSOR_VERTICAL >> 2] = 4096u << 16;
+    // Power-on depth clear value: the far plane (depth 0xFFFFFF, stencil 0), as in RPCS3. The game never sets it;
+    // with 0 every depth-tested draw of its levels failed and the world stayed black.
+    g.regs[0x1D8C >> 2] = 0xFFFFFF00;  // NV4097_SET_ZSTENCIL_CLEAR_VALUE
     std::thread(fifo_thread).detach();
 }
 

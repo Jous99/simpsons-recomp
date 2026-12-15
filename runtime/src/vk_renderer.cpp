@@ -12,8 +12,8 @@
 //   layout fits all draws. Programs are decompiled by rsx_shaders.cpp and compiled with shaderc.
 // - Vulkan 1.1 and no extensions beyond the swapchain, so the same code can run on Android (Adreno).
 //
-// Not done yet: MRT beyond colour target A, depth textures, cube and 3D textures, linear textures with mipmaps,
-// inline vertex arrays, instancing (attribute frequency), two-sided stencil, polygon offset, user clip planes.
+// Not done yet: cube and 3D textures, linear textures with mipmaps, inline vertex arrays, instancing (attribute
+// frequency), two-sided stencil, user clip planes, a blend state per MRT target.
 #include <windows.h>
 
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -56,6 +56,7 @@ enum : uint32_t {
     VIEWPORT_OFFSET = 0x0A20, VIEWPORT_SCALE = 0x0A30,
     DEPTH_FUNC = 0x0A6C, DEPTH_MASK = 0x0A70, DEPTH_TEST_ENABLE = 0x0A74,
     VERTEX_DATA_ARRAY_OFFSET = 0x1680, VERTEX_DATA_BASE_OFFSET = 0x1738, VERTEX_DATA_ARRAY_FORMAT = 0x1740,
+    POLY_OFFSET_FILL_ENABLE = 0x0A68, POLY_OFFSET_SCALE_FACTOR = 0x0A78, POLY_OFFSET_BIAS = 0x0A7C,
     CULL_FACE = 0x1830, FRONT_FACE = 0x1834, CULL_FACE_ENABLE = 0x183C,
     INDEX_ARRAY_ADDRESS = 0x181C, INDEX_ARRAY_DMA = 0x1820,
     TEXTURE_OFFSET = 0x1A00, TEXTURE_FORMAT = 0x1A04, TEXTURE_ADDRESS = 0x1A08, TEXTURE_CONTROL0 = 0x1A0C,
@@ -192,6 +193,7 @@ struct Renderer {
     VkRenderPass pass = VK_NULL_HANDLE;
     uint32_t pass_width = 0, pass_height = 0;
     RenderTarget* pass_color = nullptr;
+    RenderTarget* pass_mrt[3] = {};
     RenderTarget* pass_depth = nullptr;
 
     // Vertex constants uploaded this frame.
@@ -200,6 +202,7 @@ struct Renderer {
 
     // Counters
     uint64_t draws = 0, skipped_draws = 0, texture_uploads = 0, pipelines_built = 0, shader_failures = 0;
+    bool trace = false;  // SIMPSONS_RSX_TRACE=<flip>: log every clear and draw of the frame after that flip
     std::vector<std::string> reported;
 };
 
@@ -462,17 +465,17 @@ VkShaderModule compile(const std::string& glsl, bool vertex, uint64_t key) {
     return module;
 }
 
-VkRenderPass render_pass(VkFormat color, VkFormat depth) {
-    uint64_t key = (static_cast<uint64_t>(color) << 32) | static_cast<uint32_t>(depth);
+VkRenderPass render_pass(VkFormat color, uint32_t colors, VkFormat depth) {
+    uint64_t key = (static_cast<uint64_t>(color) << 32) ^ (static_cast<uint64_t>(colors) << 60) ^ static_cast<uint32_t>(depth);
     auto it = g.render_passes.find(key);
     if (it != g.render_passes.end()) return it->second;
-    VkAttachmentDescription att[2]{};
-    VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentDescription att[5]{};
+    VkAttachmentReference color_ref[4];
     VkAttachmentReference depth_ref{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription sub{};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     uint32_t n = 0;
-    if (color != VK_FORMAT_UNDEFINED) {
+    for (uint32_t i = 0; color != VK_FORMAT_UNDEFINED && i < colors; i++) {  // MRT targets share the surface format
         att[n].format = color;
         att[n].samples = VK_SAMPLE_COUNT_1_BIT;
         att[n].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -480,9 +483,9 @@ VkRenderPass render_pass(VkFormat color, VkFormat depth) {
         att[n].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         att[n].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         att[n].initialLayout = att[n].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color_ref.attachment = n++;
-        sub.colorAttachmentCount = 1;
-        sub.pColorAttachments = &color_ref;
+        color_ref[i] = {n++, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        sub.colorAttachmentCount = i + 1;
+        sub.pColorAttachments = color_ref;
     }
     if (depth != VK_FORMAT_UNDEFINED) {
         att[n].format = depth;
@@ -558,11 +561,13 @@ struct PipelineDesc {
     VkPrimitiveTopology topology;
     VkRenderPass pass;
     bool has_color, has_depth, has_stencil;
+    uint32_t colors;  // colour attachments (MRT)
     uint32_t blend_enable, sfactor, dfactor, equation, color_mask;
     uint32_t depth_test, depth_func, depth_mask;
     uint32_t stencil_test, stencil_func, stencil_ref, stencil_func_mask, stencil_mask, sfail, szfail, szpass;
     uint32_t cull_enable, cull_face, front_face;
     uint32_t blend_color;
+    uint32_t depth_bias, depth_bias_scale;  // float bits; both 0 without polygon offset
 };
 
 VkPipeline pipeline(const PipelineDesc& d) {
@@ -610,6 +615,11 @@ VkPipeline pipeline(const PipelineDesc& d) {
                                            : VK_CULL_MODE_BACK_BIT;
     }
     rs.frontFace = d.front_face == 0x900 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    if (d.depth_bias || d.depth_bias_scale) {  // polygon offset: the same units as OpenGL's (and the RSX's)
+        rs.depthBiasEnable = VK_TRUE;
+        std::memcpy(&rs.depthBiasConstantFactor, &d.depth_bias, 4);
+        std::memcpy(&rs.depthBiasSlopeFactor, &d.depth_bias_scale, 4);
+    }
 
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -648,8 +658,9 @@ VkPipeline pipeline(const PipelineDesc& d) {
     if (d.color_mask & 0x000000FF) blend.colorWriteMask |= VK_COLOR_COMPONENT_B_BIT;
     if (d.color_mask & 0xFF000000) blend.colorWriteMask |= VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    cb.attachmentCount = d.has_color ? 1 : 0;
-    cb.pAttachments = &blend;
+    VkPipelineColorBlendAttachmentState blends[4] = {blend, blend, blend, blend};  // shortcut: one blend state for all MRT targets
+    cb.attachmentCount = d.has_color ? d.colors : 0;
+    cb.pAttachments = blends;
     uint32_t c = d.blend_color;
     cb.blendConstants[0] = ((c >> 16) & 0xFF) / 255.0f;
     cb.blendConstants[1] = ((c >> 8) & 0xFF) / 255.0f;
@@ -698,7 +709,7 @@ RenderTarget* target(bool depth, uint32_t address, uint32_t rsx_format, VkFormat
     auto& map = depth ? g.depth_targets : g.color_targets;
     auto& slot = map[address];
     if (slot && (slot->image.format != format || slot->image.width < width || slot->image.height < height)) {
-        end_pass();
+        flush_and_wait();  // recorded work may still use the framebuffers destroyed below
         frame().garbage.push_back(slot->image);
         for (auto it = g.framebuffers.begin(); it != g.framebuffers.end();) {  // they may use the old view
             vkDestroyFramebuffer(g.device, it->second, nullptr);
@@ -733,7 +744,9 @@ RenderTarget* target(bool depth, uint32_t address, uint32_t rsx_format, VkFormat
 }
 
 struct Surface {
-    RenderTarget* color = nullptr;
+    RenderTarget* color = nullptr;           // attachment 0
+    RenderTarget* mrt[3] = {};               // colour targets B, C, D after A (MRT), attachments 1..
+    uint32_t colors = 0;                     // colour attachments
     RenderTarget* depth = nullptr;
     uint32_t width = 0, height = 0;          // clip size from the origin
     uint32_t clip_x = 0, clip_y = 0, clip_w = 0, clip_h = 0;
@@ -754,7 +767,9 @@ Surface surface(const GpuState& s, bool need_targets) {
     uint32_t format = reg(s, SURFACE_FORMAT);
     uint32_t cf = format & 0x1F, df = (format >> 5) & 7;
     uint32_t targets = reg(s, SURFACE_COLOR_TARGET);
-    if (targets != 0 && targets != 1) report_once("colour targets other than A alone are not done yet (target 0x" + std::to_string(targets) + ")");
+    // MRT: 0x13 = A and B, 0x17 = A to C, 0x1F = A to D.
+    uint32_t mrt = targets == 0x13 ? 1 : targets == 0x17 ? 2 : targets == 0x1F ? 3 : 0;
+    if (targets > 2 && !mrt) report_once("colour target setting 0x" + std::to_string(targets) + " is not done yet");
     if (targets == 2) {
         out.color = target(false, surface_address(reg(s, CONTEXT_DMA_COLOR_B), reg(s, SURFACE_COLOR_BOFFSET)), cf,
                            color_format(cf), out.width, out.height);
@@ -762,6 +777,12 @@ Surface surface(const GpuState& s, bool need_targets) {
         out.color = target(false, surface_address(reg(s, CONTEXT_DMA_COLOR_A), reg(s, SURFACE_COLOR_AOFFSET)), cf,
                            color_format(cf), out.width, out.height);
     }
+    static const uint32_t mrt_dma[3] = {CONTEXT_DMA_COLOR_B, CONTEXT_DMA_COLOR_C, CONTEXT_DMA_COLOR_D};
+    static const uint32_t mrt_offset[3] = {SURFACE_COLOR_BOFFSET, SURFACE_COLOR_COFFSET, SURFACE_COLOR_DOFFSET};
+    for (uint32_t i = 0; i < mrt; i++)
+        out.mrt[i] = target(false, surface_address(reg(s, mrt_dma[i]), reg(s, mrt_offset[i])), cf, color_format(cf),
+                            out.width, out.height);
+    out.colors = out.color ? 1 + mrt : 0;
     if (df) {
         VkFormat vf = df == 1 ? VK_FORMAT_D16_UNORM : g.depth24_format;
         out.depth = target(true, surface_address(reg(s, CONTEXT_DMA_ZETA), reg(s, SURFACE_ZETA_OFFSET)), df, vf,
@@ -773,22 +794,26 @@ Surface surface(const GpuState& s, bool need_targets) {
 void begin_pass(const Surface& sf) {
     uint64_t key = mix(mix(reinterpret_cast<uint64_t>(sf.color), reinterpret_cast<uint64_t>(sf.depth)),
                        (static_cast<uint64_t>(sf.width) << 32) | sf.height);
+    for (uint32_t i = 0; i + 1 < sf.colors; i++) key = mix(key, reinterpret_cast<uint64_t>(sf.mrt[i]));
     if (g.in_pass && g.pass_key == key) return;
     end_pass();
     VkCommandBuffer cmd = frame().cmd;
     VkFormat cf = sf.color ? sf.color->image.format : VK_FORMAT_UNDEFINED;
     VkFormat df = sf.depth ? sf.depth->image.format : VK_FORMAT_UNDEFINED;
     if (sf.color) transition(cmd, sf.color->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    for (uint32_t i = 0; i + 1 < sf.colors; i++) transition(cmd, sf.mrt[i]->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (sf.depth) transition(cmd, sf.depth->image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-    VkRenderPass rp = render_pass(cf, df);
+    VkRenderPass rp = render_pass(cf, sf.colors, df);
     uint32_t w = sf.width, h = sf.height;
     if (sf.color) { w = std::min(w, sf.color->image.width); h = std::min(h, sf.color->image.height); }
     if (sf.depth) { w = std::min(w, sf.depth->image.width); h = std::min(h, sf.depth->image.height); }
+    for (uint32_t i = 0; i + 1 < sf.colors; i++) { w = std::min(w, sf.mrt[i]->image.width); h = std::min(h, sf.mrt[i]->image.height); }
     VkFramebuffer& fb = g.framebuffers[mix(key, reinterpret_cast<uint64_t>(rp))];
     if (!fb) {
-        VkImageView views[2];
+        VkImageView views[5];
         uint32_t n = 0;
         if (sf.color) views[n++] = sf.color->image.view;
+        for (uint32_t i = 0; i + 1 < sf.colors; i++) views[n++] = sf.mrt[i]->image.view;
         if (sf.depth) views[n++] = sf.depth->image.view;
         VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         info.renderPass = rp;
@@ -810,6 +835,7 @@ void begin_pass(const Surface& sf) {
     g.pass_width = w;
     g.pass_height = h;
     g.pass_color = sf.color;
+    for (uint32_t i = 0; i < 3; i++) g.pass_mrt[i] = i + 1 < sf.colors ? sf.mrt[i] : nullptr;
     g.pass_depth = sf.depth;
 }
 
@@ -1016,8 +1042,8 @@ VkImageView view_for(Image& img, std::unordered_map<uint32_t, VkImageView>& view
 
 std::unordered_map<uint64_t, std::unordered_map<uint32_t, VkImageView>> g_target_views;  // by image handle
 
-VkSampler sampler(uint32_t address, uint32_t filter, uint32_t control0, uint32_t levels) {
-    uint64_t key = mix(mix(address, filter), (static_cast<uint64_t>(control0 & 0x7FFFFFF0) << 8) | levels);
+VkSampler sampler(uint32_t address, uint32_t filter, uint32_t control0, uint32_t levels, bool shadow = false) {
+    uint64_t key = mix(mix(mix(address, filter), (static_cast<uint64_t>(control0 & 0x7FFFFFF0) << 8) | levels), shadow);
     auto it = g.samplers.find(key);
     if (it != g.samplers.end()) return it->second;
     auto wrap = [](uint32_t w) {
@@ -1040,11 +1066,18 @@ VkSampler sampler(uint32_t address, uint32_t filter, uint32_t control0, uint32_t
     info.minLod = 0.0f;
     info.maxLod = (min == 1 || min == 2) ? 0.25f : static_cast<float>(levels);
     info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    if (shadow) {  // the texture's zfunc (TEXTURE_ADDRESS bits 28-30) is in the same order as VkCompareOp
+        info.compareEnable = VK_TRUE;
+        info.compareOp = static_cast<VkCompareOp>((address >> 28) & 7);
+        info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    }
     VkSampler s = VK_NULL_HANDLE;
     VK_CHECK(vkCreateSampler(g.device, &info, nullptr, &s));
     g.samplers[key] = s;
     return s;
 }
+
+bool is_depth_texture(uint32_t base_format) { return base_format >= 0x90 && base_format <= 0x93; }  // DEPTH24_D8 .. DEPTH16_FLOAT
 
 struct BoundTexture {
     VkImageView view;
@@ -1081,7 +1114,7 @@ BoundTexture texture(const GpuState& s, uint32_t i, uint32_t& dims) {
     auto rt = g.color_targets.find(addr);
     if (rt != g.color_targets.end() && rt->second->last_used + 2 >= g.frame_number) {
         RenderTarget* t = rt->second.get();
-        if (t == g.pass_color) {
+        if (t == g.pass_color || t == g.pass_mrt[0] || t == g.pass_mrt[1] || t == g.pass_mrt[2]) {
             report_once("a draw samples its own render target");
             return none;
         }
@@ -1092,9 +1125,12 @@ BoundTexture texture(const GpuState& s, uint32_t i, uint32_t& dims) {
                                     remap_view(native_rgba, remap));
         return {view, sampler(address_mode, filter, control0, 1)};
     }
-    if (g.depth_targets.count(addr)) {
-        report_once("depth textures are not done yet");
-        return none;
+    // A depth buffer: its depth, compared with the coordinate's z when the texture has a zfunc (shadow maps).
+    auto dt = g.depth_targets.find(addr);
+    if (dt != g.depth_targets.end() && dt->second->last_used + 2 >= g.frame_number) {
+        RenderTarget* t = dt->second.get();
+        transition(frame().cmd, t->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return {t->image.view, sampler(address_mode, filter, control0, 1, is_depth_texture(base_format) && (address_mode >> 28 & 7))};
     }
 
     TexFormat tf;
@@ -1321,7 +1357,7 @@ struct Programs {
     uint32_t fp_address = 0;
 };
 
-bool programs(const GpuState& s, uint32_t texture_dims, Programs& p) {
+bool programs(const GpuState& s, uint32_t texture_dims, uint32_t shadow, uint32_t depth_rgba, Programs& p) {
     uint32_t start = reg(s, TRANSFORM_PROGRAM_START) & 511;
     uint64_t vk = 0x51ED270B27D7A2B1ull;
     for (uint32_t i = start; i < 512; i++) {
@@ -1340,10 +1376,10 @@ bool programs(const GpuState& s, uint32_t texture_dims, Programs& p) {
     if (!p.fp_address) return false;
     const uint8_t* ucode = ppu::host(p.fp_address);
     uint32_t control = reg(s, SHADER_CONTROL);
-    uint64_t fk = mix(mix(fragment_program_hash(ucode), control & 0xFFFF), texture_dims);
+    uint64_t fk = mix(mix(mix(fragment_program_hash(ucode), control & 0xFFFF), texture_dims), (uint64_t{shadow} << 16) | depth_rgba);
     auto fit = g.fragment_shaders.find(fk);
     if (fit == g.fragment_shaders.end()) {
-        FragmentShader fs = decompile_fragment_program(ucode, control, texture_dims);
+        FragmentShader fs = decompile_fragment_program(ucode, control, texture_dims, shadow, depth_rgba);
         for (const auto& problem : fs.problems) report_once("fragment program: " + problem);
         fit = g.fragment_shaders.emplace(fk, std::move(fs)).first;
         g.fragment_modules[fk] = compile(fit->second.glsl, false, fk);
@@ -1575,9 +1611,12 @@ bool renderer_active() { return g.active; }
 void renderer_clear(const GpuState& s, uint32_t mask) {
     begin_frame();
     Surface sf = surface(s, true);
+    if (g.trace)
+        log("trace: clear 0x%x color 0x%x fmt %u depth 0x%x clip %ux%u zclear 0x%x", mask, sf.color ? sf.color->address : 0,
+            reg(s, SURFACE_FORMAT), sf.depth ? sf.depth->address : 0, sf.width, sf.height, reg(s, ZSTENCIL_CLEAR_VALUE));
     if (!sf.color && !sf.depth) return;
     begin_pass(sf);
-    VkClearAttachment att[2];
+    VkClearAttachment att[5];
     uint32_t n = 0;
     if ((mask & 0xF0) && sf.color) {
         uint32_t v = reg(s, COLOR_CLEAR_VALUE);
@@ -1590,6 +1629,10 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
         att[n].clearValue.color.float32[2] = (v & 0xFF) / 255.0f;
         att[n].clearValue.color.float32[3] = (v >> 24) / 255.0f;
         n++;
+        for (uint32_t i = 1; i < sf.colors; i++) {  // every MRT target
+            att[n] = att[n - 1];
+            att[n++].colorAttachment = i;
+        }
     }
     if ((mask & 3) && sf.depth) {
         uint32_t v = reg(s, ZSTENCIL_CLEAR_VALUE);
@@ -1610,6 +1653,52 @@ void renderer_clear(const GpuState& s, uint32_t mask) {
     vkCmdClearAttachments(frame().cmd, n, att, 1, &rect);
 }
 
+namespace {
+// The colour target whose rows hold `address` (pitch taken as 4 bytes a pixel), and the pixel's x, y in it.
+RenderTarget* target_at(uint32_t address, uint32_t pitch, uint32_t& x, uint32_t& y) {
+    for (auto& [base, t] : g.color_targets) {
+        if (!t || t->image.format != VK_FORMAT_R8G8B8A8_UNORM || address < base) continue;
+        uint32_t off = address - static_cast<uint32_t>(base), w = t->image.width;
+        if (pitch != w * 4 || off >= pitch * t->image.height) continue;
+        x = off % pitch / 4;
+        y = off / pitch;
+        return t.get();
+    }
+    return nullptr;
+}
+}  // namespace
+
+bool renderer_copy(uint32_t src, uint32_t src_pitch, uint32_t dst, uint32_t dst_pitch, uint32_t width, uint32_t height) {
+    begin_frame();
+    uint32_t sx, sy, dx, dy;
+    RenderTarget* from = target_at(src, src_pitch, sx, sy);
+    if (!from) return false;
+    // shortcut: a destination outside every target becomes a new target starting at `dst`; copies in strips must
+    // come left to right (the game's do), or the later strips make targets of their own.
+    RenderTarget* to = target_at(dst, dst_pitch, dx, dy);
+    if (!to) {
+        to = target(false, dst, 8, VK_FORMAT_R8G8B8A8_UNORM, dst_pitch / 4, height);
+        dx = dy = 0;
+    }
+    if (to == from) return false;
+    width = std::min({width, from->image.width - sx, to->image.width - dx});
+    height = std::min({height, from->image.height - sy, to->image.height - dy});
+    to->last_used = from->last_used = g.frame_number;
+    VkCommandBuffer cmd = frame().cmd;
+    transition(cmd, from->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(cmd, to->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy c{};
+    c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.srcOffset = {static_cast<int32_t>(sx), static_cast<int32_t>(sy), 0};
+    c.dstOffset = {static_cast<int32_t>(dx), static_cast<int32_t>(dy), 0};
+    c.extent = {width, height, 1};
+    vkCmdCopyImage(cmd, from->image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->image.image,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    if (g.trace)
+        log("trace: copy 0x%x (%u,%u) -> 0x%x (%u,%u) %ux%u", from->address, sx, sy, to->address, dx, dy, width, height);
+    return true;
+}
+
 void renderer_draw(const GpuState& s, const DrawCall& d) {
     begin_frame();
     g.draws++;
@@ -1626,7 +1715,23 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
         uint32_t addr = location_address((fp & 3) - 1, fp & ~3u);
         if (!addr) { g.skipped_draws++; return; }
     }
-    if (!programs(s, dims, p)) { g.skipped_draws++; return; }
+    if (!programs(s, dims, 0, 0, p)) { g.skipped_draws++; return; }
+    // Sampled units that read a depth buffer: the shader needs to know (a shadow sampler, or the depth as RGBA bytes).
+    uint32_t shadow = 0, depth_rgba = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t b = 0x20 * i, f = reg(s, TEXTURE_FORMAT + b);
+        if (!(p.fragment->textures >> i & 1) || !(reg(s, TEXTURE_CONTROL0 + b) >> 31)) continue;
+        auto dt = g.depth_targets.find(location_address((f & 3) - 1, reg(s, TEXTURE_OFFSET + b)));
+        if (dt == g.depth_targets.end()) continue;
+        // shortcut: a draw that samples its own depth buffer runs without it (no depth test); fine for full-screen
+        // post passes, the only users so far.
+        if (dt->second.get() == sf.depth) sf.depth = nullptr;
+        uint32_t base_format = (f >> 8) & 0x9F;
+        if (is_depth_texture(base_format) && (reg(s, TEXTURE_ADDRESS + b) >> 28 & 7)) shadow |= 1u << i;
+        // shortcut: the colour remap is ignored here (the default order); stencil reads as 0.
+        else if (!is_depth_texture(base_format) && dt->second->rsx_format == 2) depth_rgba |= 1u << i;
+    }
+    if ((shadow | depth_rgba) && !programs(s, dims, shadow, depth_rgba, p)) { g.skipped_draws++; return; }
     for (uint32_t i = 0; i < 16; i++) {
         tex[i] = {g.dummy_view, g.dummy_sampler};
         if (p.fragment->textures & (1u << i)) {
@@ -1634,6 +1739,26 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
             g.pass_color = current;
             tex[i] = texture(s, i, dims);
         }
+    }
+    if (g.trace) {
+        std::string t;
+        for (uint32_t i = 0; i < 16; i++) {
+            if (!(p.fragment->textures & (1u << i))) continue;
+            uint32_t b = 0x20 * i, f = reg(s, TEXTURE_FORMAT + b);
+            uint32_t a = location_address((f & 3) - 1, reg(s, TEXTURE_OFFSET + b));
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), " t%u:0x%x/%02x%s%s%s", i, a, (f >> 8) & 0xFF,
+                          g.color_targets.count(a) ? "/rt" : "", g.depth_targets.count(a) ? "/depth" : "",
+                          tex[i].view == g.dummy_view ? "/NONE" : "");
+            t += buf;
+        }
+        log("trace: draw prim %u color 0x%x/0x%x fmt 0x%x targets 0x%x depth 0x%x clip %ux%u fp 0x%x%s", d.primitive,
+            sf.color ? sf.color->address : 0, sf.mrt[0] ? sf.mrt[0]->address : 0, reg(s, SURFACE_FORMAT), reg(s, SURFACE_COLOR_TARGET),
+            sf.depth ? sf.depth->address : 0, sf.width, sf.height, p.fp_address, t.c_str());
+        log("trace:   depth test %u func 0x%x mask %u, colour mask 0x%x, blend %u, cull %u, alpha test %u, stencil %u, offset %u %08x %08x, vp start %u, vs %p, viewport z %f %f",
+            reg(s, DEPTH_TEST_ENABLE), reg(s, DEPTH_FUNC), reg(s, DEPTH_MASK), reg(s, COLOR_MASK), reg(s, BLEND_ENABLE),
+            reg(s, CULL_FACE_ENABLE), reg(s, ALPHA_TEST_ENABLE), reg(s, STENCIL_TEST_ENABLE), reg(s, POLY_OFFSET_FILL_ENABLE),
+            reg(s, POLY_OFFSET_SCALE_FACTOR), reg(s, POLY_OFFSET_BIAS), reg(s, TRANSFORM_PROGRAM_START), (void*)p.vs, reg_f(s, 0x0A38), reg_f(s, 0x0A28));
     }
 
     // Vertices
@@ -1760,6 +1885,7 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     pd.topology = topology;
     pd.pass = g.pass;
     pd.has_color = sf.color != nullptr;
+    pd.colors = sf.colors;
     pd.has_depth = sf.depth != nullptr;
     pd.has_stencil = sf.depth && sf.depth->rsx_format == 2;
     pd.blend_enable = reg(s, BLEND_ENABLE);
@@ -1772,6 +1898,10 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     pd.color_mask = reg(s, COLOR_MASK);
     pd.depth_test = reg(s, DEPTH_TEST_ENABLE) & 1;
     pd.depth_func = reg(s, DEPTH_FUNC);
+    if (reg(s, POLY_OFFSET_FILL_ENABLE) & 1) {
+        pd.depth_bias = reg(s, POLY_OFFSET_BIAS);
+        pd.depth_bias_scale = reg(s, POLY_OFFSET_SCALE_FACTOR);
+    }
     pd.depth_mask = reg(s, DEPTH_MASK) & 1;
     pd.stencil_test = reg(s, STENCIL_TEST_ENABLE) & 1;
     if (pd.stencil_test) {
@@ -1889,6 +2019,10 @@ void renderer_flip(uint32_t address, uint32_t width, uint32_t height, uint32_t p
             recreate_swapchain();
         }
     }
+    if (g.trace) log("trace: flip %llu shows 0x%x (%s)", static_cast<unsigned long long>(flip), address,
+                     it != g.color_targets.end() ? "render target" : "guest memory");
+    static const uint64_t trace_flip = std::getenv("SIMPSONS_RSX_TRACE") ? std::strtoull(std::getenv("SIMPSONS_RSX_TRACE"), nullptr, 10) : 0;
+    g.trace = trace_flip && flip == trace_flip;
     if (!presented) submit_frame(false);
     next_frame();
 

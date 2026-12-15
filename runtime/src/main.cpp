@@ -1,7 +1,7 @@
 // simpsons: runs the recompiled game.
 //
 //   simpsons.exe <game folder> [--elf <EBOOT.elf>] [--data <folder>] [--dump-after <seconds>] [--dump-every <seconds>]
-//                [--autopress <seconds>] [--headless] [--screenshots <folder>] [--screenshot-every <flips>]
+//                [--autopress <seconds>] [--autopress-stop <seconds>] [--headless] [--screenshots <folder>] [--screenshot-every <flips>]
 //
 // --headless runs without a window; --screenshots writes a PNG of every Nth flip (default every 60th).
 // --resolution <W>x<H> sets the window size (default 1280x720) and --fullscreen starts in borderless full screen
@@ -56,6 +56,7 @@ int main(int argc, char** argv) {
         else if (opt == "--dump-after") dump_after = std::atoi(argv[i]);
         else if (opt == "--dump-every") dump_every = std::atoi(argv[i]);
         else if (opt == "--autopress") rt::g_autopress_seconds = std::atoi(argv[i]);
+        else if (opt == "--autopress-stop") rt::g_autopress_stop_seconds = std::atoi(argv[i]);
         else if (opt == "--peek") rt::g_peeks.push_back(argv[i]);
         else if (opt == "--watch-write") rt::g_watch_write = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 0));
         else if (opt == "--screenshots") screenshots = argv[i];

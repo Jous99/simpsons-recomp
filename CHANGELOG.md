@@ -10,6 +10,12 @@ it publishes into the release notes.
   add/multiply/multiply-add check four lanes at once (the SPU float rules are unchanged; tests compare them
   with the per-lane definitions). The video decoder needs a third of the CPU it did (10.3 s to 3.0 s for the
   first movie), kernel 0 about half. The SPU code is built for x86-64-v2 (any x86-64 CPU since about 2009).
+- Graphics: the levels are drawn. The first level was black but for the HUD; it now shows with its shadows and
+  cartoon outlines at 30 frames per second. The renderer does depth textures (shadow maps, and the depth buffer
+  read as colour by the post-processing), several colour targets at once (MRT), polygon offset, NV3089 copies
+  (on the GPU) and NV308A writes, and the depth clear value starts at the far plane as on the hardware.
+- Diagnostics: `SIMPSONS_RSX_TRACE=<flip>` logs every clear, draw and copy of one frame; `--autopress-stop
+  <seconds>` stops `--autopress` after that long, so an unattended run can stay in a level.
 - Launcher: when the game has recorded SPU code the last build did not compile, the game line says so
   ("Build compiles it in"), also right after the game closes.
 

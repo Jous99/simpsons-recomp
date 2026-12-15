@@ -55,7 +55,8 @@ build\Release\simpsons.exe "game\Simpsons Game, The" [--resolution WxH] [--fulls
   256-sample blocks) rather than by ear. The log line `audio: filled in N of M blocks` counts blocks the SPU
   mixer was late for: a good SPU speed metric.
 - Diagnostics: `--dump-after`, `--dump-every`, `--peek`, `--watch-write`, `--rsx-survey`, `--profile <s>`,
-  `--screenshots <dir>`. `SIMPSONS_SPU_INTERPRETER=1`, `SIMPSONS_SPU_RECORD=0`, `SIMPSONS_VK_VALIDATION=1`.
+  `--screenshots <dir>`. `SIMPSONS_RSX_TRACE=<flip>` logs every clear, draw and copy of one frame. To see a
+  level: `--autopress 4 --autopress-stop 135` stays in the first level from about flip 4500. `SIMPSONS_SPU_INTERPRETER=1`, `SIMPSONS_SPU_RECORD=0`, `SIMPSONS_VK_VALIDATION=1`.
 - SPU recompiler: the game records the SPU code it runs to `data/spu_cache/records.bin`; the next build runs
   `spu-recomp` on it and compiles it in. Play, then rebuild.
 - Launcher: `SIMPSONS_LAUNCHER_SNAPSHOT=<png>` saves the window and exits. Drive its buttons with Windows UI
