@@ -21,6 +21,7 @@ const char* const kDrawStateGlsl =
     "\tvec4 viewport_offset;  // xyz: SET_VIEWPORT_OFFSET\n"
     "\tvec4 surface_half;     // xy: half the surface clip size\n"
     "\tvec4 alpha_test;       // x: enabled, y: function - 0x200, z: reference (0..1)\n"
+    "\tvec4 point_state;      // x: SET_POINT_SIZE, y: 1 when drawing points, z: point sprite texcoord mask\n"
     "};\n";
 
 namespace {
@@ -294,7 +295,10 @@ private:
              "\tspec_color = dst_reg2;\n"
              "\tfog_c = dst_reg5.xxxx;\n";
         for (int i = 0; i < 9; i++) s << "\ttc" << i << " = dst_reg" << 7 + i << ";\n";
-        s << "\ttc9 = dst_reg6;\n}\n";
+        s << "\ttc9 = dst_reg6;\n";
+        // Without a written size a point's size is undefined: the Thor's GPU drew them huge (the stripes and black
+        // blocks when something breaks). The program's point size output wins over SET_POINT_SIZE.
+        s << "\tgl_PointSize = max(" << (outputs_.count(6) ? "dst_reg6.x" : "point_state.x") << ", 1.);\n}\n";
         out_.glsl = s.str();
     }
 };
@@ -698,8 +702,12 @@ private:
 
         std::ostringstream s;
         s << "#version 450\n\n";
-        for (int i = 0; i < 13; i++)
-            if (inputs_.count(kVaryings[i])) s << "layout(location = " << i << ") in vec4 " << kVaryings[i] << ";\n";
+        // Texture coordinates go through a global, so point sprites can replace them with gl_PointCoord.
+        for (int i = 0; i < 13; i++) {
+            if (!inputs_.count(kVaryings[i])) continue;
+            if (i >= 3) s << "layout(location = " << i << ") in vec4 in_" << kVaryings[i] << ";\nvec4 " << kVaryings[i] << ";\n";
+            else s << "layout(location = " << i << ") in vec4 " << kVaryings[i] << ";\n";
+        }
         s << kDrawStateGlsl;
         s << "layout(std140, set = 0, binding = 2) uniform FragmentConstants { vec4 fc["
           << (constants_.empty() ? 1 : constants_.size()) << "]; };\n";
@@ -713,7 +721,13 @@ private:
         s << "\n" << kHelpersGlsl << "\n";
         for (const auto& t : temps_) s << "vec4 " << t << " = vec4(0.);\n";
         s << "\nvoid program() {\n" << body_.str() << "}\n\n";
-        s << "void main() {\n\tprogram();\n";
+        s << "void main() {\n";
+        for (int i = 3; i < 13; i++) {
+            if (!inputs_.count(kVaryings[i])) continue;
+            s << "\t" << kVaryings[i] << " = point_state.y != 0. && (int(point_state.z) & " << (1 << (i - 3))
+              << ") != 0 ? vec4(gl_PointCoord, 0., 1.) : in_" << kVaryings[i] << ";\n";
+        }
+        s << "\tprogram();\n";
         const char* const* names = fp16_out ? names16 : names32;
         s << "\tif (alpha_test.x != 0.) {\n"
              "\t\tfloat a = " << names[0] << ".a, ref = alpha_test.z;\n"

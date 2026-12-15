@@ -557,3 +557,9 @@ First run on the Thor (Adreno 740, Android 13): Vulkan comes up with BC textures
 Films movies play, and the intro runs at 29.7–29.9 flips/s; the SPU mixer was late for 4 of 1857 audio blocks. Losing the window (home button, screen off) ends the
 game for now: the swapchain is not rebuilt for a new window.
 
+Points: a Vulkan vertex shader that draws points must write `gl_PointSize`, or the size is undefined. NVIDIA
+drew them at 1 pixel; the Adreno 740 drew them huge, so every debris or dust particle became a screen-sized
+square of its texture (stripes and black blocks when something breaks). The vertex program now writes
+`SET_POINT_SIZE` (or its own point size output), and fragment programs take `gl_PointCoord` for the texture
+coordinates `SET_POINT_SPRITE_CONTROL` picks. The validation layer for Android (Khronos release
+`android-binaries`) loads from the APK's `lib/arm64-v8a` with `SIMPSONS_VK_VALIDATION=1` in `options.txt`.

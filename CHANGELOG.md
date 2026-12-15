@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Point draws (debris, sparks and dust when something breaks) now get their size from `SET_POINT_SIZE` or the
+  vertex program, and point sprites get their texture coordinates. Without a size the AYN Thor drew them huge:
+  stripes and black blocks over half the screen. Found with the Vulkan validation layer on the device.
 - Android: sound plays. The system mixer disabled the stream because it started less than full; it is now filled
   with silence before it starts, and holds 80 ms (the Thor mixes 20 ms at a time): 0 underruns.
 - Android: `files/options.txt` can set environment variables (`NAME=value`).

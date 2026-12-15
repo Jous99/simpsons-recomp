@@ -58,6 +58,7 @@ enum : uint32_t {
     SURFACE_COLOR_TARGET = 0x0220, SURFACE_COLOR_COFFSET = 0x0288, SURFACE_COLOR_DOFFSET = 0x028C,
     SHADER_PROGRAM = 0x08E4, SCISSOR_HORIZONTAL = 0x08C0, SCISSOR_VERTICAL = 0x08C4,
     VIEWPORT_OFFSET = 0x0A20, VIEWPORT_SCALE = 0x0A30,
+    POINT_SIZE = 0x1EE0, POINT_SPRITE_CONTROL = 0x1EE8,
     DEPTH_FUNC = 0x0A6C, DEPTH_MASK = 0x0A70, DEPTH_TEST_ENABLE = 0x0A74,
     VERTEX_DATA_ARRAY_OFFSET = 0x1680, VERTEX_DATA_BASE_OFFSET = 0x1738, VERTEX_DATA_ARRAY_FORMAT = 0x1740,
     POLY_OFFSET_FILL_ENABLE = 0x0A68, POLY_OFFSET_SCALE_FACTOR = 0x0A78, POLY_OFFSET_BIAS = 0x0A7C,
@@ -1915,7 +1916,7 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
         g.constants_frame = g.frame_number;
     }
     VkDeviceSize state_offset = 0;
-    float* st = reinterpret_cast<float*>(ring_alloc_or_flush(64, align, &state_offset));
+    float* st = reinterpret_cast<float*>(ring_alloc_or_flush(80, align, &state_offset));
     if (!st) return;
     st[0] = reg_f(s, VIEWPORT_SCALE);
     st[1] = reg_f(s, VIEWPORT_SCALE + 4);
@@ -1932,6 +1933,11 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     st[13] = static_cast<float>(static_cast<int>(reg(s, ALPHA_FUNC)) - 0x200);
     st[14] = (reg(s, ALPHA_REF) & 0xFF) / 255.0f;
     st[15] = 0;
+    st[16] = reg_f(s, POINT_SIZE);
+    st[17] = d.primitive == 1 ? 1.0f : 0.0f;
+    // SET_POINT_SPRITE_CONTROL: bit 0 enables, bits 8-15 pick the texture coordinates replaced.
+    st[18] = (reg(s, POINT_SPRITE_CONTROL) & 1) ? static_cast<float>((reg(s, POINT_SPRITE_CONTROL) >> 8) & 0xFF) : 0.0f;
+    st[19] = 0;
     size_t nconst = std::max<size_t>(p.fragment->constants.size(), 1);
     VkDeviceSize fc_offset = 0;
     uint32_t* fc = reinterpret_cast<uint32_t*>(ring_alloc_or_flush(nconst * 16, align, &fc_offset));
@@ -1960,7 +1966,7 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     VkDescriptorSet set = VK_NULL_HANDLE;
     VK_CHECK(vkAllocateDescriptorSets(g.device, &ai, &set));
     f.sets_used++;
-    VkDescriptorBufferInfo bufs[3] = {{f.ring, g.constants_offset, 468 * 16}, {f.ring, state_offset, 64}, {f.ring, fc_offset, nconst * 16}};
+    VkDescriptorBufferInfo bufs[3] = {{f.ring, g.constants_offset, 468 * 16}, {f.ring, state_offset, 80}, {f.ring, fc_offset, nconst * 16}};
     VkDescriptorImageInfo imgs[16];
     VkWriteDescriptorSet writes[19];
     for (uint32_t i = 0; i < 19; i++) {
