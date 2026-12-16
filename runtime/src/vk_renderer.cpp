@@ -75,6 +75,8 @@ enum : uint32_t {
 constexpr int kFrames = 2;
 constexpr VkDeviceSize kRingSize = 96u << 20;
 constexpr uint32_t kMaxSetsPerFrame = 8192;
+// The ring's last bytes: a counter the vertex shaders bump for NaN or infinite positions (SIMPSONS_VK_DEBUG=nanmark).
+constexpr VkDeviceSize kNanCounterAt = kRingSize - 256;
 
 uint32_t reg(const GpuState& s, uint32_t method) { return s.regs[method >> 2]; }
 float reg_f(const GpuState& s, uint32_t method) {
@@ -175,6 +177,7 @@ struct Renderer {
 
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    uint64_t nan_vertices[3] = {};  // non-finite, of those NaN, of those with a non-finite input position
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
     shaderc_compiler_t compiler = nullptr;
 
@@ -331,6 +334,8 @@ void begin_frame() {
     vkResetDescriptorPool(g.device, f.descriptors, 0);
     f.ring_used = 0;
     f.sets_used = 0;
+    uint32_t* nan_counter = reinterpret_cast<uint32_t*>(f.ring_ptr + kNanCounterAt);
+    for (int i = 0; i < 3; i++) g.nan_vertices[i] += nan_counter[i], nan_counter[i] = 0;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(f.cmd, &begin));
@@ -385,7 +390,7 @@ void flush_and_wait() {
 uint8_t* ring_alloc(VkDeviceSize size, VkDeviceSize align, VkDeviceSize* offset) {
     Frame& f = frame();
     VkDeviceSize at = (f.ring_used + align - 1) & ~(align - 1);
-    if (at + size > kRingSize) return nullptr;
+    if (at + size > kNanCounterAt) return nullptr;
     f.ring_used = at + size;
     *offset = at;
     return f.ring_ptr + at;
@@ -1592,6 +1597,7 @@ bool init_vulkan(void* hwnd) {
     q.pQueuePriorities = &priority;
     VkPhysicalDeviceFeatures enable{};
     enable.textureCompressionBC = g.bc_textures;
+    enable.vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics;
     const char* device_ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo d{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     d.queueCreateInfoCount = 1;
@@ -1607,8 +1613,9 @@ bool init_vulkan(void* hwnd) {
     log("Vulkan: %s, BC textures %s, depth %s", g.props.deviceName, g.bc_textures ? "yes" : "no (decoded on the CPU)",
         g.depth24_format == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8");
 
-    // Descriptors: 0 vertex constants, 1 draw state, 2 fragment constants, 3..18 textures.
-    VkDescriptorSetLayoutBinding b[19]{};
+    // Descriptors: 0 vertex constants, 1 draw state, 2 fragment constants, 3..18 textures, 19 the NaN counter.
+    VkDescriptorSetLayoutBinding b[20]{};
+    b[19] = {19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     for (uint32_t i = 0; i < 19; i++) {
         b[i].binding = i;
         b[i].descriptorCount = 1;
@@ -1618,7 +1625,7 @@ bool init_vulkan(void* hwnd) {
                                  : VK_SHADER_STAGE_FRAGMENT_BIT;
     }
     VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sl.bindingCount = 19;
+    sl.bindingCount = 20;
     sl.pBindings = b;
     VK_CHECK(vkCreateDescriptorSetLayout(g.device, &sl, nullptr, &g.set_layout));
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1641,23 +1648,25 @@ bool init_vulkan(void* hwnd) {
         VK_CHECK(vkCreateFence(g.device, &fi, nullptr, &f.fence));
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VK_CHECK(vkCreateSemaphore(g.device, &si, nullptr, &f.acquired));
-        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3 * kMaxSetsPerFrame},
-                                         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 * kMaxSetsPerFrame}};
+        VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3 * kMaxSetsPerFrame},
+                                         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 * kMaxSetsPerFrame},
+                                         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSetsPerFrame}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets = kMaxSetsPerFrame;
-        dp.poolSizeCount = 2;
+        dp.poolSizeCount = 3;
         dp.pPoolSizes = sizes;
         VK_CHECK(vkCreateDescriptorPool(g.device, &dp, nullptr, &f.descriptors));
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.size = kRingSize;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         VK_CHECK(vkCreateBuffer(g.device, &bi, nullptr, &f.ring));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(g.device, f.ring, &req);
         f.ring_memory = allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         VK_CHECK(vkBindBufferMemory(g.device, f.ring, f.ring_memory, 0));
         VK_CHECK(vkMapMemory(g.device, f.ring_memory, 0, kRingSize, 0, reinterpret_cast<void**>(&f.ring_ptr)));
+        std::memset(f.ring_ptr + kNanCounterAt, 0, 16);
     }
 
     g.compiler = shaderc_compiler_initialize();
@@ -1938,6 +1947,8 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     VkPrimitiveTopology topology = build_indices(d.primitive, vl, indices);
     if (indices.empty()) { g.skipped_draws++; return; }
 
+    static thread_local std::vector<uint8_t> bad;  // per vertex: an attribute holds NaN or infinity
+    bad.clear();
     uint32_t inputs = p.vertex->inputs, array_inputs = 0;
     VkDeviceSize vb_offsets[16] = {};
     uint32_t base_offset = reg(s, VERTEX_DATA_BASE_OFFSET);
@@ -1959,6 +1970,30 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
         if (!out || !base) return;
         for (uint32_t v = 0; v < vertex_count; v++)
             fetch_attribute(type, type == 6 ? 1 : size, ppu::host(base + stride * (vl.min + v)), out + 4 * v);
+        // The game marks dead particles with NaN (0xFFFFFFFF) in their vertex data and relies on the GPU dropping
+        // primitives with a NaN vertex. NVIDIA does; the Thor's Adreno draws them as streaks in some screen tiles.
+        // Drop them here for every GPU.
+        if (type == 2 || type == 3) {
+            for (uint32_t v = 0; v < vertex_count; v++) {
+                const float* o = out + 4 * v;
+                if (!std::isfinite(o[0] + o[1] + o[2] + o[3])) {
+                    if (bad.size() < vertex_count) bad.assign(vertex_count, 0);
+                    bad[v] = 1;
+                }
+            }
+        }
+    }
+    if (!bad.empty()) {
+        uint32_t per = topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2 : 3;
+        size_t kept = 0;
+        for (size_t k = 0; k + per <= indices.size(); k += per) {
+            bool drop = false;
+            for (uint32_t m = 0; m < per; m++) drop |= bad[indices[k + m]] != 0;
+            if (drop) continue;
+            for (uint32_t m = 0; m < per; m++) indices[kept++] = indices[k + m];
+        }
+        indices.resize(kept);
+        if (indices.empty()) return;
     }
     VkDeviceSize ib_offset = 0;
     uint8_t* ib = ring_alloc_or_flush(indices.size() * 4, 4, &ib_offset);
@@ -2027,7 +2062,14 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
     f.sets_used++;
     VkDescriptorBufferInfo bufs[3] = {{f.ring, g.constants_offset, 468 * 16}, {f.ring, state_offset, 80}, {f.ring, fc_offset, nconst * 16}};
     VkDescriptorImageInfo imgs[16];
-    VkWriteDescriptorSet writes[19];
+    VkWriteDescriptorSet writes[20];
+    VkDescriptorBufferInfo nan_counter{f.ring, kNanCounterAt, 16};
+    writes[19] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[19].dstSet = set;
+    writes[19].dstBinding = 19;
+    writes[19].descriptorCount = 1;
+    writes[19].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[19].pBufferInfo = &nan_counter;
     for (uint32_t i = 0; i < 19; i++) {
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[i].dstSet = set;
@@ -2042,7 +2084,7 @@ void renderer_draw(const GpuState& s, const DrawCall& d) {
             writes[i].pImageInfo = &imgs[i - 3];
         }
     }
-    vkUpdateDescriptorSets(g.device, 19, writes, 0, nullptr);
+    vkUpdateDescriptorSets(g.device, 20, writes, 0, nullptr);
 
     // Pipeline
     begin_pass(sf);
@@ -2199,6 +2241,9 @@ void renderer_flip(uint32_t address, uint32_t width, uint32_t height, uint32_t p
 
     // Forget textures and targets unused for a while.
     if (flip % 600 == 0) {
+        if (debug_flag("nanmark")) log("nanmark: %llu vertices with a NaN or infinite position so far (%llu NaN, %llu from the input position)",
+                static_cast<unsigned long long>(g.nan_vertices[0]), static_cast<unsigned long long>(g.nan_vertices[1]),
+                static_cast<unsigned long long>(g.nan_vertices[2]));
         for (auto it2 = g.textures.begin(); it2 != g.textures.end();) {
             if (it2->second->last_used + 600 < g.frame_number) {
                 for (auto& v : it2->second->views) vkDestroyImageView(g.device, v.second, nullptr);

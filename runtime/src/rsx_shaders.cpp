@@ -9,6 +9,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <sstream>
@@ -280,6 +281,8 @@ private:
             if (out_.inputs & (1u << i)) s << "layout(location = " << i << ") in vec4 " << inputs[i] << ";\n";
         s << "layout(std140, set = 0, binding = 0) uniform VertexConstants { vec4 vc[468]; };\n";
         s << kDrawStateGlsl;
+        if (const char* dbg = std::getenv("SIMPSONS_VK_DEBUG"); dbg && std::strstr(dbg, "nanmark"))
+            s << "layout(std430, set = 0, binding = 19) buffer NanCounter { uint nan_count[4]; };\n";
         // The game draws the same geometry in several passes with a depth test of EQUAL or LEQUAL. Different vertex
         // programs must give bit-identical positions for that, which only invariant promises: the Thor's compiler
         // fused multiply-adds differently per shader, so later passes lost the depth test in stripes.
@@ -292,7 +295,12 @@ private:
         s << "void main() {\n"
              "\tprogram();\n"
              "\t// Window coordinates (viewport scale and offset), then Vulkan clip space for the surface.\n"
-             "\tvec4 p = dst_reg0;\n"
+             "\tvec4 p = dst_reg0;\n";
+        // SIMPSONS_VK_DEBUG=nanmark: a vertex whose position is NaN or infinite is moved on screen, so the triangles
+        // a GPU drops (NVIDIA) or draws anyway show up.
+        if (const char* dbg = std::getenv("SIMPSONS_VK_DEBUG"); dbg && std::strstr(dbg, "nanmark"))
+            s << "\tif (any(isnan(p)) || any(isinf(p))) { atomicAdd(nan_count[0], 1u); if (any(isnan(p))) atomicAdd(nan_count[1], 1u); if (any(isnan(in_pos)) || any(isinf(in_pos))) atomicAdd(nan_count[2], 1u); p = vec4(0., 0., 0.5, 1.); }\n";
+        s <<
              "\tvec3 window = p.xyz * viewport_scale.xyz + p.w * viewport_offset.xyz;\n"
              "\tgl_Position = vec4((window.xy - p.w * surface_half.xy) / surface_half.xy, window.z, p.w);\n"
              "\tdiff_color = dst_reg1;\n"

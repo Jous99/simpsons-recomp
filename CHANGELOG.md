@@ -6,6 +6,9 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Primitives whose vertex data holds NaN are dropped before drawing. The game marks dead particles that way and
+  counts on the GPU to drop them; NVIDIA does, but the AYN Thor's Adreno drew them as the striped blocks seen
+  in fights. `SIMPSONS_VK_DEBUG=nanmark` counts the NaN vertex positions that still reach the GPU.
 - A clear followed by a copy into the same image gets a barrier (the synchronisation validation layer found the
   race). A recreated render target also drops its old sampling views: the Thor's driver reuses image handles,
   so they read freed memory.
