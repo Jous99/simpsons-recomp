@@ -6,6 +6,8 @@ it publishes into the release notes.
 
 ## [Unreleased]
 
+- Vertex programs that index their constants out of range read zeros. NVIDIA happened to return zeros there; the
+  Thor's Adreno returned garbage, about 1500 NaN vertex positions a minute in fights.
 - Primitives whose vertex data holds NaN are dropped before drawing. The game marks dead particles that way and
   counts on the GPU to drop them; NVIDIA does, but the AYN Thor's Adreno drew them as the striped blocks seen
   in fights. `SIMPSONS_VK_DEBUG=nanmark` counts the NaN vertex positions that still reach the GPU.

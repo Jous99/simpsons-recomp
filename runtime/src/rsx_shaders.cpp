@@ -135,7 +135,8 @@ private:
         }
         case 3: {
             uint32_t c = bits(d1, 12, 10);
-            if (bits(d3, 1, 1)) r = "vc[" + std::to_string(c) + " + " + addr_reg() + "]";
+            // Out of range reads 0, as NVIDIA happens to give: the Thor's Adreno read garbage there (NaN positions).
+            if (bits(d3, 1, 1)) r = "vc_at(" + std::to_string(c) + " + " + addr_reg() + ")";
             else r = "vc[" + std::to_string(c) + "]";
             break;
         }
@@ -280,6 +281,7 @@ private:
         for (uint32_t i = 0; i < 16; i++)
             if (out_.inputs & (1u << i)) s << "layout(location = " << i << ") in vec4 " << inputs[i] << ";\n";
         s << "layout(std140, set = 0, binding = 0) uniform VertexConstants { vec4 vc[468]; };\n";
+        s << "vec4 vc_at(int i) { return uint(i) < 468u ? vc[i] : vec4(0.); }\n";
         s << kDrawStateGlsl;
         if (const char* dbg = std::getenv("SIMPSONS_VK_DEBUG"); dbg && std::strstr(dbg, "nanmark"))
             s << "layout(std430, set = 0, binding = 19) buffer NanCounter { uint nan_count[4]; };\n";
@@ -299,7 +301,8 @@ private:
         // SIMPSONS_VK_DEBUG=nanmark: a vertex whose position is NaN or infinite is moved on screen, so the triangles
         // a GPU drops (NVIDIA) or draws anyway show up.
         if (const char* dbg = std::getenv("SIMPSONS_VK_DEBUG"); dbg && std::strstr(dbg, "nanmark"))
-            s << "\tif (any(isnan(p)) || any(isinf(p))) { atomicAdd(nan_count[0], 1u); if (any(isnan(p))) atomicAdd(nan_count[1], 1u); if (any(isnan(in_pos)) || any(isinf(in_pos))) atomicAdd(nan_count[2], 1u); p = vec4(0., 0., 0.5, 1.); }\n";
+            s << "\tif (any(isnan(p)) || any(isinf(p))) { atomicAdd(nan_count[0], 1u); if (any(isnan(p))) atomicAdd(nan_count[1], 1u); " << (out_.inputs & 1 ? "if (any(isnan(in_pos)) || any(isinf(in_pos))) atomicAdd(nan_count[2], 1u); " : "")
+              << "p = vec4(0., 0., 0.5, 1.); }\n";
         s <<
              "\tvec3 window = p.xyz * viewport_scale.xyz + p.w * viewport_offset.xyz;\n"
              "\tgl_Position = vec4((window.xy - p.w * surface_half.xy) / surface_half.xy, window.z, p.w);\n"
